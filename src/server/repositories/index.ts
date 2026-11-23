@@ -415,20 +415,33 @@ export interface JournalLineInput {
 export class AccountingRepository extends BaseRepository {
   async listAccounts(context: SecurityContext) {
     this.assertContext(context);
-    return this.storage.readTab('Accounts', {
+    const res = await this.storage.readTab('Accounts', {
       tenantId: context.tenantId,
       companyId: context.companyId,
     });
+    res.data.sort((a: any, b: any) =>
+      String(a.account_code || '').localeCompare(String(b.account_code || ''), undefined, { numeric: true })
+    );
+    return res;
   }
 
   async listJournalEntries(context: SecurityContext, query?: StorageQuery) {
     this.assertContext(context);
-    return this.storage.readTab('JournalEntries', {
+    const res = await this.storage.readTab('JournalEntries', {
       ...query,
       tenantId: context.tenantId,
       companyId: context.companyId,
-      orderBy: { column: 'entry_date', ascending: false },
     });
+    res.data.sort((a: any, b: any) => {
+      const dA = String(a.entry_date || '');
+      const dB = String(b.entry_date || '');
+      if (dA !== dB) return dA < dB ? 1 : -1;
+      const cA = String(a.created_at || '');
+      const cB = String(b.created_at || '');
+      if (cA !== cB) return cA < cB ? 1 : -1;
+      return String(b.entry_number || '').localeCompare(String(a.entry_number || ''));
+    });
+    return res;
   }
 
   async getJournalWithLines(journalId: string, context: SecurityContext) {
@@ -697,29 +710,50 @@ export class AccountingRepository extends BaseRepository {
     };
   }
 
-  // 1. Chart of Accounts - Create Account
+  // 1. Chart of Accounts - Create & Delete Account
   async createAccount(data: { account_code: string; account_name: string; account_type: string; normal_balance: string }, context: SecurityContext) {
     this.assertContext(context);
+    const code = String(data.account_code || '').trim();
+    const name = String(data.account_name || '').trim();
+    if (!code || !name) {
+      throw new Error('Account code and account title are required.');
+    }
     const existing = await this.storage.readTab('Accounts', {
       tenantId: context.tenantId,
       companyId: context.companyId,
-      where: { account_code: data.account_code },
     });
-    if (existing.data.length > 0) {
-      throw new Error(`Account code ${data.account_code} already exists.`);
+    if (existing.data.some((a: any) => String(a.account_code || '').trim().toLowerCase() === code.toLowerCase())) {
+      throw new Error(`Account code ${code} already exists in this company.`);
     }
     const created = await this.storage.writeRow('Accounts', {
       account_id: crypto.randomUUID(),
       tenant_id: context.tenantId,
       company_id: context.companyId,
-      account_code: data.account_code,
-      account_name: data.account_name,
+      account_code: code,
+      account_name: name,
       account_type: data.account_type,
       normal_balance: data.normal_balance,
       is_active: true,
     }, context);
     this.logAudit(context, 'CREATE', 'Accounts', created.account_id, null, created);
     return created;
+  }
+
+  async deleteAccount(accountId: string, context: SecurityContext) {
+    this.assertContext(context);
+    const existing = await this.storage.getRowById<any>('Accounts', accountId, context);
+    if (!existing) throw new Error('Account not found.');
+    const lines = await this.storage.readTab('JournalLines', {
+      where: { account_id: accountId },
+    });
+    if (lines.data.length > 0) {
+      throw new Error(`Cannot delete account ${existing.account_code} (${existing.account_name}) because it is referenced in ${lines.data.length} posted journal line(s).`);
+    }
+    const deleted = await this.storage.deleteRow('Accounts', accountId, context);
+    if (deleted) {
+      this.logAudit(context, 'DELETE', 'Accounts', accountId, existing, null);
+    }
+    return deleted;
   }
 
   // 2. Cash & Bank Accounts

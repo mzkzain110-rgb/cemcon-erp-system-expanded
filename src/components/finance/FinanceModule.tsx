@@ -33,6 +33,7 @@ import {
   Landmark,
   BadgePercent,
   Calculator,
+  Trash2,
 } from 'lucide-react';
 import { CemconCompanyInfo } from '../hr/HRPrintableForms';
 import {
@@ -116,10 +117,25 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
   const [isVendorModalOpen, setIsVendorModalOpen] = useState(false);
   const [newVendorName, setNewVendorName] = useState('');
   const [newVendorTrn, setNewVendorTrn] = useState('');
-  const [newVendorTerms, setNewVendorTerms] = useState(30);
+  const [newVendorLocation, setNewVendorLocation] = useState('');
+  const [newVendorContactPerson, setNewVendorContactPerson] = useState('');
+  const [newVendorMobile, setNewVendorMobile] = useState('');
+  const [newVendorLandline, setNewVendorLandline] = useState('');
   const [newVendorEmail, setNewVendorEmail] = useState('');
-  const [newVendorPhone, setNewVendorPhone] = useState('');
+  const [newVendorWebsite, setNewVendorWebsite] = useState('');
+  const [newVendorTerms, setNewVendorTerms] = useState(30);
   const [creatingVendor, setCreatingVendor] = useState(false);
+
+  const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
+  const [newCustomerName, setNewCustomerName] = useState('');
+  const [newCustomerTrn, setNewCustomerTrn] = useState('');
+  const [newCustomerLocation, setNewCustomerLocation] = useState('');
+  const [newCustomerContactPerson, setNewCustomerContactPerson] = useState('');
+  const [newCustomerMobile, setNewCustomerMobile] = useState('');
+  const [newCustomerLandline, setNewCustomerLandline] = useState('');
+  const [newCustomerEmail, setNewCustomerEmail] = useState('');
+  const [newCustomerWebsite, setNewCustomerWebsite] = useState('');
+  const [creatingCustomer, setCreatingCustomer] = useState(false);
   const [newVoucherLines, setNewVoucherLines] = useState<Array<{ accountId: string; debit: number; credit: number; lineMemo: string; jobId?: string; jobNumber?: string }>>([
     { accountId: '', debit: 0, credit: 0, lineMemo: '', jobId: '', jobNumber: '' },
     { accountId: '', debit: 0, credit: 0, lineMemo: '', jobId: '', jobNumber: '' },
@@ -183,6 +199,10 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
   const [newAccountName, setNewAccountName] = useState('');
   const [newAccountType, setNewAccountType] = useState<'ASSET' | 'LIABILITY' | 'EQUITY' | 'REVENUE' | 'EXPENSE'>('EXPENSE');
   const [newAccountNormal, setNewAccountNormal] = useState<'DEBIT' | 'CREDIT'>('DEBIT');
+  const [creatingAccount, setCreatingAccount] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [deletingAccountId, setDeletingAccountId] = useState<string | null>(null);
+  const [postingVoucher, setPostingVoucher] = useState(false);
 
   const [isSalesInvoiceModalOpen, setIsSalesInvoiceModalOpen] = useState(false);
   const [newInvCustomer, setNewInvCustomer] = useState('');
@@ -193,10 +213,11 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
   const [recStatementBalance, setRecStatementBalance] = useState(0);
 
   const [viewingVoucher, setViewingVoucher] = useState<any | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const prevCompanyKeyRef = useRef<string>('');
 
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
+  const showToast = (msg: string, isError = false) => {
+    setToastMsg({ text: msg, isError });
     setTimeout(() => setToastMsg(null), 4000);
   };
 
@@ -206,36 +227,42 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
     }
   }, [jobs]);
 
-  // Load Financial Data (re-fetches and resets cleanly on activeCompany switch)
+  // Load Financial Data (only clears stale arrays on company switch, never on post/refresh!)
   useEffect(() => {
     let isCancelled = false;
-    setAccounts([]);
-    setBankAccounts([]);
-    setBankTransactions([]);
-    setBankReconciliations([]);
-    setReceipts([]);
-    setPayments([]);
-    setJournals([]);
-    setQuotations([]);
-    setPurchaseInvoices([]);
-    setSalesInvoices([]);
-    setDeliveryNotes([]);
-    setCustomers([]);
-    setSuppliers([]);
-    setAgingData(null);
-    setGeneralLedger([]);
-    setTrialBalance(null);
-    setPnlData(null);
-    setBalanceSheetData(null);
-    setCashFlowData(null);
-    setFinancialMetrics(null);
-    setSelectedGlAccountId('');
-    setSelectedJobFilter('ALL');
-    setSelectedSupplierId('');
-    setRecStatementBalance(0);
+    const companyKey = `${activeCompany?.code || ''}:${activeCompany?.name || ''}`;
+    const isCompanySwitch = prevCompanyKeyRef.current !== companyKey;
+    prevCompanyKeyRef.current = companyKey;
+
+    if (isCompanySwitch) {
+      setAccounts([]);
+      setBankAccounts([]);
+      setBankTransactions([]);
+      setBankReconciliations([]);
+      setReceipts([]);
+      setPayments([]);
+      setJournals([]);
+      setQuotations([]);
+      setPurchaseInvoices([]);
+      setSalesInvoices([]);
+      setDeliveryNotes([]);
+      setCustomers([]);
+      setSuppliers([]);
+      setAgingData(null);
+      setGeneralLedger([]);
+      setTrialBalance(null);
+      setPnlData(null);
+      setBalanceSheetData(null);
+      setCashFlowData(null);
+      setFinancialMetrics(null);
+      setSelectedGlAccountId('');
+      setSelectedJobFilter('ALL');
+      setSelectedSupplierId('');
+      setRecStatementBalance(0);
+    }
 
     const fetchFinanceData = async () => {
-      setLoading(true);
+      if (isCompanySwitch) setLoading(true);
       try {
         const [
           accountsRes,
@@ -407,10 +434,21 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
   // POST VOUCHER
   const handlePostVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (postingVoucher) return;
     setVoucherError(null);
+
+    if (newVoucherLines.some((l) => !l.accountId)) {
+      setVoucherError('Please select an Account from Chart of Accounts for every line item.');
+      return;
+    }
 
     const drSum = newVoucherLines.reduce((s, l) => s + Number(l.debit || 0), 0);
     const crSum = newVoucherLines.reduce((s, l) => s + Number(l.credit || 0), 0);
+
+    if (drSum <= 0 || crSum <= 0) {
+      setVoucherError('Please enter valid Debit and Credit amounts greater than 0.');
+      return;
+    }
 
     if (Math.abs(drSum - crSum) > 0.001) {
       setVoucherError(
@@ -428,6 +466,7 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
       return;
     }
 
+    setPostingVoucher(true);
     try {
       const res = await fetch('/api/accounting/post-journal', {
         method: 'POST',
@@ -490,6 +529,8 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
       }
     } catch (err: any) {
       setVoucherError(err.message);
+    } finally {
+      setPostingVoucher(false);
     }
   };
 
@@ -509,9 +550,14 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
         body: JSON.stringify({
           name: newVendorName.trim(),
           trn_vat_number: newVendorTrn.trim(),
-          payment_terms_days: Number(newVendorTerms) || 30,
+          location: newVendorLocation.trim(),
+          contact_person: newVendorContactPerson.trim(),
+          mobile_number: newVendorMobile.trim(),
+          landline_number: newVendorLandline.trim(),
+          phone: newVendorMobile.trim() || newVendorLandline.trim(),
           email: newVendorEmail.trim(),
-          phone: newVendorPhone.trim(),
+          website: newVendorWebsite.trim(),
+          payment_terms_days: Number(newVendorTerms) || 30,
         }),
       });
       const data = await res.json();
@@ -523,9 +569,13 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
         setIsVendorModalOpen(false);
         setNewVendorName('');
         setNewVendorTrn('');
-        setNewVendorTerms(30);
+        setNewVendorLocation('');
+        setNewVendorContactPerson('');
+        setNewVendorMobile('');
+        setNewVendorLandline('');
         setNewVendorEmail('');
-        setNewVendorPhone('');
+        setNewVendorWebsite('');
+        setNewVendorTerms(30);
         showToast(`Vendor "${created.name}" (${created.supplier_code}) saved to Google Sheets & selected!`);
       } else {
         setVoucherError(data.error || 'Failed to create vendor');
@@ -537,16 +587,74 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
     }
   };
 
+  // CREATE CUSTOMER (Customers Tab)
+  const handleCreateCustomer = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!newCustomerName.trim()) {
+      setVoucherError('Customer company name is required.');
+      return;
+    }
+    setCreatingCustomer(true);
+    setVoucherError(null);
+    try {
+      const res = await fetch('/api/customers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newCustomerName.trim(),
+          trn_vat_number: newCustomerTrn.trim(),
+          location: newCustomerLocation.trim(),
+          contact_person: newCustomerContactPerson.trim(),
+          mobile_number: newCustomerMobile.trim(),
+          landline_number: newCustomerLandline.trim(),
+          phone: newCustomerMobile.trim() || newCustomerLandline.trim(),
+          email: newCustomerEmail.trim(),
+          website: newCustomerWebsite.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        const created = data.data || data;
+        setCustomers((prev) => [created, ...prev.filter((c) => c.customer_id !== created.customer_id)]);
+        setIsCustomerModalOpen(false);
+        setNewCustomerName('');
+        setNewCustomerTrn('');
+        setNewCustomerLocation('');
+        setNewCustomerContactPerson('');
+        setNewCustomerMobile('');
+        setNewCustomerLandline('');
+        setNewCustomerEmail('');
+        setNewCustomerWebsite('');
+        showToast(`Customer "${created.name}" (${created.customer_code}) saved to Google Sheets!`);
+      } else {
+        setVoucherError(data.error || 'Failed to create customer');
+      }
+    } catch (err: any) {
+      setVoucherError(err.message || 'Network error while creating customer');
+    } finally {
+      setCreatingCustomer(false);
+    }
+  };
+
   // CREATE ACCOUNT
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingAccount) return;
+    const code = newAccountCode.trim();
+    const name = newAccountName.trim();
+    if (!code || !name) {
+      setAccountError('Account Code and Account Title are required.');
+      return;
+    }
+    setCreatingAccount(true);
+    setAccountError(null);
     try {
       const res = await fetch('/api/accounting/accounts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          account_code: newAccountCode,
-          account_name: newAccountName,
+          account_code: code,
+          account_name: name,
           account_type: newAccountType,
           normal_balance: newAccountNormal,
         }),
@@ -555,19 +663,49 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
         const created = await res.json();
         const createdAcc = created?.data || created;
         if (createdAcc?.account_id) {
-          setAccounts((prev) => [...prev, createdAcc]);
+          setAccounts((prev) =>
+            [...prev.filter((a) => a.account_id !== createdAcc.account_id), createdAcc].sort((a, b) =>
+              String(a.account_code || '').localeCompare(String(b.account_code || ''), undefined, { numeric: true })
+            )
+          );
         }
         setIsAccountModalOpen(false);
         setNewAccountCode('');
         setNewAccountName('');
-        showToast('Account added to Chart of Accounts!');
+        setAccountError(null);
+        showToast(`Account ${createdAcc.account_code} - ${createdAcc.account_name} saved to backend & Google Sheets!`);
         setRefreshTrigger((prev) => prev + 1);
       } else {
         const err = await res.json();
-        showToast(err.error || 'Failed to create account');
+        setAccountError(err.error || 'Failed to create account');
       }
     } catch (err: any) {
-      showToast(err.message);
+      setAccountError(err.message || 'Network error creating account');
+    } finally {
+      setCreatingAccount(false);
+    }
+  };
+
+  // DELETE ACCOUNT
+  const handleDeleteAccount = async (acc: any) => {
+    if (deletingAccountId) return;
+    setDeletingAccountId(acc.account_id);
+    try {
+      const res = await fetch(`/api/accounting/accounts/${acc.account_id}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setAccounts((prev) => prev.filter((a) => a.account_id !== acc.account_id));
+        showToast(`Account ${acc.account_code} - ${acc.account_name} removed.`);
+        setRefreshTrigger((prev) => prev + 1);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Failed to delete account', true);
+      }
+    } catch (err: any) {
+      showToast(err.message || 'Network error deleting account', true);
+    } finally {
+      setDeletingAccountId(null);
     }
   };
 
@@ -640,9 +778,13 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed top-4 right-4 z-50 bg-emerald-600 text-white text-xs px-4 py-2.5 rounded-lg shadow-xl flex items-center gap-2 border border-emerald-400">
-          <CheckCircle2 className="h-4 w-4" />
-          <span>{toastMsg}</span>
+        <div
+          className={`fixed top-4 right-4 z-50 text-white text-xs px-4 py-2.5 rounded-lg shadow-xl flex items-center gap-2 border ${
+            toastMsg.isError ? 'bg-rose-600 border-rose-400' : 'bg-emerald-600 border-emerald-400'
+          }`}
+        >
+          {toastMsg.isError ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+          <span>{toastMsg.text}</span>
         </div>
       )}
 
@@ -751,20 +893,17 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 <Scale className="h-4 w-4 text-indigo-400" /> Chart of Accounts (COA)
               </h2>
-              <p className="text-xs text-slate-400">Standard double-entry classification: Assets, Liabilities, Equity, Revenue, Direct Costs & Operating Expenses.</p>
+              <p className="text-xs text-slate-400">Add and manage your company&apos;s accounts manually across Assets, Liabilities, Equity, Revenue, and Expenses.</p>
             </div>
             <div className="flex items-center gap-2">
               <button
-                onClick={() => openNewJournalEntryModal()}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm transition"
+                onClick={() => {
+                  setAccountError(null);
+                  setIsAccountModalOpen(true);
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm transition cursor-pointer"
               >
-                <ArrowRightLeft className="h-3.5 w-3.5" /> + New Journal Entry
-              </button>
-              <button
-                onClick={() => setIsAccountModalOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm transition"
-              >
-                <Plus className="h-3.5 w-3.5" /> Add New Account
+                <Plus className="h-3.5 w-3.5" /> Add Account
               </button>
             </div>
           </div>
@@ -779,36 +918,71 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                   <th className="py-2.5 px-4 font-semibold">Normal Balance</th>
                   <th className="py-2.5 px-4 font-semibold text-right">Current Balance (AED)</th>
                   <th className="py-2.5 px-4 font-semibold text-center">Status</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
-                {accounts.map((acc) => {
-                  const tbItem = trialBalance?.report?.find((t: any) => t.accountId === acc.account_id);
-                  const bal = tbItem ? tbItem.netBalance : 0;
-                  return (
-                    <tr key={acc.account_id} className="hover:bg-slate-800/40">
-                      <td className="py-2.5 px-4 font-mono font-bold text-indigo-400">{acc.account_code}</td>
-                      <td className="py-2.5 px-4 font-medium text-white">{acc.account_name}</td>
-                      <td className="py-2.5 px-4">
-                        <span className={`text-[10px] px-2 py-0.5 rounded font-mono ${
-                          acc.account_type === 'ASSET' ? 'bg-blue-500/10 text-blue-400' :
-                          acc.account_type === 'LIABILITY' ? 'bg-rose-500/10 text-rose-400' :
-                          acc.account_type === 'EQUITY' ? 'bg-purple-500/10 text-purple-400' :
-                          acc.account_type === 'REVENUE' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-amber-500/10 text-amber-400'
-                        }`}>
-                          {acc.account_type}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 font-mono text-slate-400 text-[11px]">{acc.normal_balance}</td>
-                      <td className="py-2.5 px-4 text-right font-mono font-bold text-white">
-                        {bal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </td>
-                      <td className="py-2.5 px-4 text-center">
-                        <span className="text-[10px] text-emerald-400 font-mono">ACTIVE</span>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {accounts.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 px-4 text-center">
+                      <div className="max-w-md mx-auto space-y-3">
+                        <p className="text-slate-400 text-xs">
+                          No accounts in Chart of Accounts for <span className="text-white font-semibold">{activeCompany.name}</span> yet.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAccountError(null);
+                            setIsAccountModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" /> Add First Account
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  accounts.map((acc) => {
+                    const tbItem = trialBalance?.report?.find((t: any) => t.accountId === acc.account_id);
+                    const bal = tbItem ? tbItem.netBalance : 0;
+                    return (
+                      <tr key={acc.account_id} className="hover:bg-slate-800/40">
+                        <td className="py-2.5 px-4 font-mono font-bold text-indigo-400">{acc.account_code}</td>
+                        <td className="py-2.5 px-4 font-medium text-white">{acc.account_name}</td>
+                        <td className="py-2.5 px-4">
+                          <span className={`text-[10px] px-2 py-0.5 rounded font-mono ${
+                            acc.account_type === 'ASSET' ? 'bg-blue-500/10 text-blue-400' :
+                            acc.account_type === 'LIABILITY' ? 'bg-rose-500/10 text-rose-400' :
+                            acc.account_type === 'EQUITY' ? 'bg-purple-500/10 text-purple-400' :
+                            acc.account_type === 'REVENUE' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-amber-500/10 text-amber-400'
+                          }`}>
+                            {acc.account_type}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-slate-400 text-[11px]">{acc.normal_balance}</td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-white">
+                          {bal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                        <td className="py-2.5 px-4 text-center">
+                          <span className="text-[10px] text-emerald-400 font-mono">ACTIVE</span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <button
+                            type="button"
+                            disabled={deletingAccountId === acc.account_id}
+                            onClick={() => handleDeleteAccount(acc)}
+                            title="Delete Account"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 transition"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>{deletingAccountId === acc.account_id ? '...' : 'Delete'}</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -1597,7 +1771,17 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
               <p className="text-xs text-slate-400">Master database of trade debtors and trade creditors with TRN and credit terms.</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {selectedPartyType === 'suppliers' && (
+              {selectedPartyType === 'customers' ? (
+                <button
+                  onClick={() => {
+                    setVoucherError(null);
+                    setIsCustomerModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm transition"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Customer
+                </button>
+              ) : (
                 <button
                   onClick={() => {
                     setVoucherError(null);
@@ -1630,75 +1814,95 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
           </div>
 
           {selectedPartyType === 'customers' ? (
-            <div className="rounded-xl border border-slate-800 bg-slate-900 overflow-hidden shadow-lg">
+            <div className="rounded-xl border border-slate-800 bg-slate-900 overflow-x-auto shadow-lg">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-950/80 text-slate-400 border-b border-slate-800">
                   <tr>
-                    <th className="py-2.5 px-4 font-semibold">Customer Code</th>
-                    <th className="py-2.5 px-4 font-semibold">Company Name</th>
-                    <th className="py-2.5 px-4 font-semibold">TRN (VAT)</th>
+                    <th className="py-2.5 px-4 font-semibold">Code</th>
+                    <th className="py-2.5 px-4 font-semibold">Company</th>
+                    <th className="py-2.5 px-4 font-semibold">TRN Number</th>
+                    <th className="py-2.5 px-4 font-semibold">Location</th>
                     <th className="py-2.5 px-4 font-semibold">Contact Person</th>
-                    <th className="py-2.5 px-4 font-semibold">Email / Phone</th>
-                    <th className="py-2.5 px-4 font-semibold text-right">Credit Limit (AED)</th>
+                    <th className="py-2.5 px-4 font-semibold">Mobile / Landline</th>
+                    <th className="py-2.5 px-4 font-semibold">Email / Website</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
                   {customers.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-500 font-mono">
-                        No customers registered for {activeCompany.name} yet.
+                      <td colSpan={7} className="py-8 text-center text-slate-500 font-mono">
+                        No customers registered for {activeCompany.name} yet. Click &ldquo;Add Customer&rdquo; to register one.
                       </td>
                     </tr>
                   ) : (
-                    customers.map((c) => (
-                      <tr key={c.customer_id} className="hover:bg-slate-800/40">
-                        <td className="py-2.5 px-4 font-mono font-bold text-blue-400">{c.customer_code}</td>
-                        <td className="py-2.5 px-4 font-medium text-white">{c.name}</td>
-                        <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400">{c.trn_vat_number || 'N/A'}</td>
-                        <td className="py-2.5 px-4 text-slate-300">{c.contact_person || 'Procurement Dept'}</td>
-                        <td className="py-2.5 px-4 text-slate-400">{c.email}</td>
-                        <td className="py-2.5 px-4 text-right font-mono font-bold text-white">
-                          AED {Number(c.credit_limit || 0).toLocaleString()}
-                        </td>
-                      </tr>
-                    ))
+                    customers.map((c) => {
+                      const mobile = c.mobile_number || c.phone || '';
+                      const landline = c.landline_number || '';
+                      return (
+                        <tr key={c.customer_id} className="hover:bg-slate-800/40">
+                          <td className="py-2.5 px-4 font-mono font-bold text-blue-400 whitespace-nowrap">{c.customer_code}</td>
+                          <td className="py-2.5 px-4 font-medium text-white">{c.name}</td>
+                          <td className="py-2.5 px-4 font-mono text-[11px] text-slate-300">{c.trn_vat_number || '—'}</td>
+                          <td className="py-2.5 px-4 text-slate-300">{c.location || c.billing_address || '—'}</td>
+                          <td className="py-2.5 px-4 text-slate-300">{c.contact_person || '—'}</td>
+                          <td className="py-2.5 px-4 text-slate-300 text-[11px]">
+                            <div>{mobile ? `Mob: ${mobile}` : '—'}</div>
+                            {landline && <div className="text-slate-400">Tel: {landline}</div>}
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-300 text-[11px]">
+                            <div>{c.email || '—'}</div>
+                            {c.website && <div className="text-blue-400">{c.website}</div>}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
             </div>
           ) : (
-            <div className="rounded-xl border border-slate-800 bg-slate-900 overflow-hidden shadow-lg">
+            <div className="rounded-xl border border-slate-800 bg-slate-900 overflow-x-auto shadow-lg">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-950/80 text-slate-400 border-b border-slate-800">
                   <tr>
-                    <th className="py-2.5 px-4 font-semibold">Supplier Code</th>
-                    <th className="py-2.5 px-4 font-semibold">Vendor Name</th>
-                    <th className="py-2.5 px-4 font-semibold">TRN (VAT)</th>
-                    <th className="py-2.5 px-4 font-semibold">Payment Terms</th>
-                    <th className="py-2.5 px-4 font-semibold">Email / Contact</th>
-                    <th className="py-2.5 px-4 font-semibold text-center">Status</th>
+                    <th className="py-2.5 px-4 font-semibold">Code</th>
+                    <th className="py-2.5 px-4 font-semibold">Company</th>
+                    <th className="py-2.5 px-4 font-semibold">TRN Number</th>
+                    <th className="py-2.5 px-4 font-semibold">Location</th>
+                    <th className="py-2.5 px-4 font-semibold">Contact Person</th>
+                    <th className="py-2.5 px-4 font-semibold">Mobile / Landline</th>
+                    <th className="py-2.5 px-4 font-semibold">Email / Website</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
                   {suppliers.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-500 font-mono">
+                      <td colSpan={7} className="py-8 text-center text-slate-500 font-mono">
                         No suppliers or vendors registered for {activeCompany.name} yet. Click &ldquo;Add Vendor / Supplier&rdquo; to register one.
                       </td>
                     </tr>
                   ) : (
-                    suppliers.map((s) => (
-                      <tr key={s.supplier_id} className="hover:bg-slate-800/40">
-                        <td className="py-2.5 px-4 font-mono font-bold text-rose-300">{s.supplier_code}</td>
-                        <td className="py-2.5 px-4 font-medium text-white">{s.name}</td>
-                        <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400">{s.trn_vat_number || 'N/A'}</td>
-                        <td className="py-2.5 px-4 text-slate-300">{s.payment_terms_days || 30} Days Credit</td>
-                        <td className="py-2.5 px-4 text-slate-400">{s.email || s.phone || '—'}</td>
-                        <td className="py-2.5 px-4 text-center">
-                          <span className="text-[10px] text-emerald-400 font-mono">ACTIVE</span>
-                        </td>
-                      </tr>
-                    ))
+                    suppliers.map((s) => {
+                      const mobile = s.mobile_number || s.phone || '';
+                      const landline = s.landline_number || '';
+                      return (
+                        <tr key={s.supplier_id} className="hover:bg-slate-800/40">
+                          <td className="py-2.5 px-4 font-mono font-bold text-rose-300 whitespace-nowrap">{s.supplier_code}</td>
+                          <td className="py-2.5 px-4 font-medium text-white">{s.name}</td>
+                          <td className="py-2.5 px-4 font-mono text-[11px] text-slate-300">{s.trn_vat_number || '—'}</td>
+                          <td className="py-2.5 px-4 text-slate-300">{s.location || s.address || '—'}</td>
+                          <td className="py-2.5 px-4 text-slate-300">{s.contact_person || '—'}</td>
+                          <td className="py-2.5 px-4 text-slate-300 text-[11px]">
+                            <div>{mobile ? `Mob: ${mobile}` : '—'}</div>
+                            {landline && <div className="text-slate-400">Tel: {landline}</div>}
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-300 text-[11px]">
+                            <div>{s.email || '—'}</div>
+                            {s.website && <div className="text-amber-300">{s.website}</div>}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -2857,8 +3061,8 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
               </button>
             </div>
 
-            {/* Quick Templates for Journal Entry */}
-            {newVoucherType === 'JV' && (
+            {/* Quick Templates for Journal Entry (only when preset accounts exist) */}
+            {newVoucherType === 'JV' && accounts.some((a) => a.account_code === '1010') && (
               <div className="mt-4 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs">
                 <div className="text-[10px] uppercase font-bold text-slate-400 tracking-wider mb-1.5 flex items-center justify-between">
                   <span>Standard Journal Templates</span>
@@ -3080,9 +3284,9 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div className="sm:col-span-2">
+                      <div>
                         <label className="block text-[11px] font-medium text-slate-300 mb-1">
-                          Vendor / Supplier Company Name *
+                          Company *
                         </label>
                         <input
                           type="text"
@@ -3094,7 +3298,7 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                       </div>
                       <div>
                         <label className="block text-[11px] font-medium text-slate-300 mb-1">
-                          UAE TRN / VAT Number
+                          TRN Number
                         </label>
                         <input
                           type="text"
@@ -3106,19 +3310,55 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                       </div>
                       <div>
                         <label className="block text-[11px] font-medium text-slate-300 mb-1">
-                          Payment Terms (Days)
+                          Location
                         </label>
                         <input
-                          type="number"
-                          min={0}
-                          value={newVendorTerms}
-                          onChange={(e) => setNewVendorTerms(Number(e.target.value) || 0)}
-                          className="w-full bg-slate-950 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                          type="text"
+                          value={newVendorLocation}
+                          onChange={(e) => setNewVendorLocation(e.target.value)}
+                          placeholder="e.g. Al Quoz Industrial Area 3, Dubai"
+                          className="w-full bg-slate-950 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 text-xs"
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] font-medium text-slate-300 mb-1">
-                          Email (Optional)
+                          Contact Person
+                        </label>
+                        <input
+                          type="text"
+                          value={newVendorContactPerson}
+                          onChange={(e) => setNewVendorContactPerson(e.target.value)}
+                          placeholder="e.g. Ahmed Al Mansoori"
+                          className="w-full bg-slate-950 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                          Mobile Number
+                        </label>
+                        <input
+                          type="text"
+                          value={newVendorMobile}
+                          onChange={(e) => setNewVendorMobile(e.target.value)}
+                          placeholder="+971 50 000 0000"
+                          className="w-full bg-slate-950 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                          Landline Number
+                        </label>
+                        <input
+                          type="text"
+                          value={newVendorLandline}
+                          onChange={(e) => setNewVendorLandline(e.target.value)}
+                          placeholder="+971 4 000 0000"
+                          className="w-full bg-slate-950 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                          Email
                         </label>
                         <input
                           type="email"
@@ -3130,13 +3370,13 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                       </div>
                       <div>
                         <label className="block text-[11px] font-medium text-slate-300 mb-1">
-                          Phone (Optional)
+                          Website
                         </label>
                         <input
                           type="text"
-                          value={newVendorPhone}
-                          onChange={(e) => setNewVendorPhone(e.target.value)}
-                          placeholder="+971 50 000 0000"
+                          value={newVendorWebsite}
+                          onChange={(e) => setNewVendorWebsite(e.target.value)}
+                          placeholder="https://www.vendor.ae"
                           className="w-full bg-slate-950 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 text-xs"
                         />
                       </div>
@@ -3195,6 +3435,21 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
 
               {/* Lines */}
               <div>
+                {accounts.length === 0 && (
+                  <div className="mb-3 p-3 rounded-lg bg-amber-950/30 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                    <span>Your Chart of Accounts is empty. Add accounts first to select them on journal lines.</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountError(null);
+                        setIsAccountModalOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold flex items-center gap-1"
+                    >
+                      <Plus className="h-3 w-3" /> Add Account
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-bold text-white">Double-Entry Lines (Min 2 Lines)</span>
                   <button
@@ -3405,9 +3660,14 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm transition"
+                  disabled={postingVoucher}
+                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition"
                 >
-                  {newVoucherType === 'JV' ? 'Commit & Post Journal Entry' : 'Post Balanced Voucher'}
+                  {postingVoucher
+                    ? 'Posting & Saving...'
+                    : newVoucherType === 'JV'
+                    ? 'Commit & Post Journal Entry'
+                    : 'Post Balanced Voucher'}
                 </button>
               </div>
             </form>
@@ -3428,7 +3688,7 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                 <input
                   type="text"
                   required
-                  placeholder="e.g. 5050"
+                  placeholder="e.g. 1010"
                   value={newAccountCode}
                   onChange={(e) => setNewAccountCode(e.target.value)}
                   className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs font-mono"
@@ -3439,7 +3699,7 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Heavy Equipment Rental & Site Mobilization"
+                  placeholder="e.g. Cash & Bank - Emirates NBD"
                   value={newAccountName}
                   onChange={(e) => setNewAccountName(e.target.value)}
                   className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
@@ -3450,7 +3710,11 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                   <label className="block text-xs font-medium text-slate-300 mb-1">Classification Type</label>
                   <select
                     value={newAccountType}
-                    onChange={(e) => setNewAccountType(e.target.value as any)}
+                    onChange={(e) => {
+                      const val = e.target.value as 'ASSET' | 'LIABILITY' | 'EQUITY' | 'REVENUE' | 'EXPENSE';
+                      setNewAccountType(val);
+                      setNewAccountNormal(val === 'ASSET' || val === 'EXPENSE' ? 'DEBIT' : 'CREDIT');
+                    }}
                     className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
                   >
                     <option value="ASSET">ASSET</option>
@@ -3472,19 +3736,30 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                   </select>
                 </div>
               </div>
+
+              {accountError && (
+                <div className="text-xs text-rose-400 bg-rose-500/10 p-2.5 rounded border border-rose-500/20">
+                  {accountError}
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setIsAccountModalOpen(false)}
+                  onClick={() => {
+                    setIsAccountModalOpen(false);
+                    setAccountError(null);
+                  }}
                   className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
+                  disabled={creatingAccount}
+                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold"
                 >
-                  Create Account
+                  {creatingAccount ? 'Saving...' : 'Create Account'}
                 </button>
               </div>
             </form>
@@ -3581,7 +3856,7 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
       {/* ============================================================== */}
       {isVendorModalOpen && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <h3 className="text-base font-bold text-white flex items-center gap-2">
                 <Truck className="h-4 w-4 text-amber-400" />
@@ -3599,42 +3874,74 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
               </button>
             </div>
             <form onSubmit={handleCreateVendor} className="space-y-3 mt-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Vendor / Supplier Company Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Gulf Metal & Alloys Trading LLC"
-                  value={newVendorName}
-                  onChange={(e) => setNewVendorName(e.target.value)}
-                  className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs focus:ring-1 focus:ring-amber-500"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">UAE TRN / VAT Number</label>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Company *</label>
                   <input
                     type="text"
-                    placeholder="100xxxxxxxxxxx3"
+                    required
+                    placeholder="e.g. Gulf Metal & Alloys Trading LLC"
+                    value={newVendorName}
+                    onChange={(e) => setNewVendorName(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs focus:ring-1 focus:ring-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">TRN Number</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 100xxxxxxxxxxx3"
                     value={newVendorTrn}
                     onChange={(e) => setNewVendorTrn(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs font-mono"
                   />
                 </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Payment Terms (Days)</label>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Location</label>
                   <input
-                    type="number"
-                    min={0}
-                    value={newVendorTerms}
-                    onChange={(e) => setNewVendorTerms(Number(e.target.value) || 0)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs font-mono"
+                    type="text"
+                    placeholder="e.g. Al Quoz Industrial Area 3, Dubai"
+                    value={newVendorLocation}
+                    onChange={(e) => setNewVendorLocation(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Contact Person</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Ahmed Al Mansoori"
+                    value={newVendorContactPerson}
+                    onChange={(e) => setNewVendorContactPerson(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Mobile Number</label>
+                  <input
+                    type="text"
+                    placeholder="+971 50 000 0000"
+                    value={newVendorMobile}
+                    onChange={(e) => setNewVendorMobile(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Landline Number</label>
+                  <input
+                    type="text"
+                    placeholder="+971 4 000 0000"
+                    value={newVendorLandline}
+                    onChange={(e) => setNewVendorLandline(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1">Email</label>
                   <input
@@ -3646,12 +3953,12 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Phone</label>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Website</label>
                   <input
                     type="text"
-                    placeholder="+971 4 000 0000"
-                    value={newVendorPhone}
-                    onChange={(e) => setNewVendorPhone(e.target.value)}
+                    placeholder="https://www.supplier.ae"
+                    value={newVendorWebsite}
+                    onChange={(e) => setNewVendorWebsite(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
                   />
                 </div>
@@ -3680,6 +3987,149 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
                   className="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold"
                 >
                   {creatingVendor ? 'Saving...' : 'Save Vendor'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* MODAL 5: ADD CUSTOMER */}
+      {/* ============================================================== */}
+      {isCustomerModalOpen && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <Users className="h-4 w-4 text-indigo-400" />
+                Add Customer ({activeCompany.code})
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCustomerModalOpen(false);
+                  setVoucherError(null);
+                }}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateCustomer} className="space-y-3 mt-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Company *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Emirates Engineering & Contracting LLC"
+                    value={newCustomerName}
+                    onChange={(e) => setNewCustomerName(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs focus:ring-1 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">TRN Number</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 100xxxxxxxxxxx3"
+                    value={newCustomerTrn}
+                    onChange={(e) => setNewCustomerTrn(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Location</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Jebel Ali Industrial Area 1, Dubai"
+                    value={newCustomerLocation}
+                    onChange={(e) => setNewCustomerLocation(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Contact Person</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Khalid Al Mazrouei"
+                    value={newCustomerContactPerson}
+                    onChange={(e) => setNewCustomerContactPerson(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Mobile Number</label>
+                  <input
+                    type="text"
+                    placeholder="+971 50 000 0000"
+                    value={newCustomerMobile}
+                    onChange={(e) => setNewCustomerMobile(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Landline Number</label>
+                  <input
+                    type="text"
+                    placeholder="+971 4 000 0000"
+                    value={newCustomerLandline}
+                    onChange={(e) => setNewCustomerLandline(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Email</label>
+                  <input
+                    type="email"
+                    placeholder="procurement@client.ae"
+                    value={newCustomerEmail}
+                    onChange={(e) => setNewCustomerEmail(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Website</label>
+                  <input
+                    type="text"
+                    placeholder="https://www.client.ae"
+                    value={newCustomerWebsite}
+                    onChange={(e) => setNewCustomerWebsite(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              {voucherError && (
+                <div className="text-xs text-rose-400 bg-rose-500/10 p-2.5 rounded border border-rose-500/20">
+                  {voucherError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsCustomerModalOpen(false);
+                    setVoucherError(null);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingCustomer}
+                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold"
+                >
+                  {creatingCustomer ? 'Saving...' : 'Save Customer'}
                 </button>
               </div>
             </form>

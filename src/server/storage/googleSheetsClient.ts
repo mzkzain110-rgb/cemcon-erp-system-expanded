@@ -490,6 +490,35 @@ export class GoogleSheetsServiceAccountClient {
   }
 
   /**
+   * Atomically clears a tab and writes headers + rows (preserving custom rows while purging unwanted rows)
+   */
+  public async rewriteTabValues(tabName: string, headers: string[], rowsValues: any[][]): Promise<boolean> {
+    if (!this.isLiveReady() && !this.refreshAuth()) return false;
+    const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || '';
+
+    try {
+      await this.ensureTabExists(tabName, headers);
+      await this.sheetsApi!.spreadsheets.values.clear({
+        spreadsheetId: sheetId,
+        range: this.safeTabRange(tabName, 'A1:ZZ'),
+      });
+      const formattedRows = rowsValues.map((row) => row.map((v) => this.formatCellValue(v)));
+      await this.sheetsApi!.spreadsheets.values.update({
+        spreadsheetId: sheetId,
+        range: this.safeTabRange(tabName, 'A1'),
+        valueInputOption: 'USER_ENTERED',
+        requestBody: {
+          values: [headers, ...formattedRows],
+        },
+      });
+      return true;
+    } catch (err: any) {
+      console.warn(`[GoogleSheetsClient] Failed to rewrite tab ${tabName}:`, err.message);
+      return false;
+    }
+  }
+
+  /**
    * Read raw values from a tab in Google Sheets
    */
   public async readTabValues(tabName: string): Promise<any[][] | null> {
@@ -633,6 +662,16 @@ export class GoogleSheetsServiceAccountClient {
           // Tab has existing rows in Google Sheets!
           // Hydrate local memory from Google Sheets so records are preserved across cold starts
           const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
+          const missingCols = headers.filter((h) => !remoteHeaders.includes(h));
+          const mergedHeaders = [...remoteHeaders.filter(Boolean), ...missingCols];
+
+          if (missingCols.length > 0) {
+            valueRangesToSeed.push({
+              range: this.safeTabRange(tabName, 'A1'),
+              values: [mergedHeaders],
+            });
+          }
+
           const records: Record<string, any>[] = [];
 
           for (let r = 1; r < remoteValues.length; r++) {
@@ -653,7 +692,7 @@ export class GoogleSheetsServiceAccountClient {
           }
 
           localDataMap.set(tabName, {
-            headers,
+            headers: mergedHeaders,
             rows: records,
           });
           syncedRows += records.length;

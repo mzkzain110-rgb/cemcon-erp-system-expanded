@@ -478,6 +478,10 @@ export const ERP_TAB_SCHEMAS: Record<string, TabSchema> = {
       { name: 'phone', type: 'string', required: false },
       { name: 'credit_limit', type: 'decimal', required: true },
       { name: 'status', type: 'string', required: true, allowedValues: ['ACTIVE', 'HOLD', 'INACTIVE'] },
+      { name: 'location', type: 'string', required: false },
+      { name: 'mobile_number', type: 'string', required: false },
+      { name: 'landline_number', type: 'string', required: false },
+      { name: 'website', type: 'string', required: false },
     ]
   },
   Suppliers: {
@@ -495,6 +499,11 @@ export const ERP_TAB_SCHEMAS: Record<string, TabSchema> = {
       { name: 'phone', type: 'string', required: false },
       { name: 'payment_terms_days', type: 'number', required: true },
       { name: 'status', type: 'string', required: true, allowedValues: ['ACTIVE', 'BLOCKED'] },
+      { name: 'location', type: 'string', required: false },
+      { name: 'contact_person', type: 'string', required: false },
+      { name: 'mobile_number', type: 'string', required: false },
+      { name: 'landline_number', type: 'string', required: false },
+      { name: 'website', type: 'string', required: false },
     ]
   },
   Leads: {

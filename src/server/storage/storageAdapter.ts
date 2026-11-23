@@ -190,7 +190,11 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
     }
 
     const promise = (async () => {
+      const release = await this.acquireLock(`tab_${tabName}`);
       try {
+        const refreshedSync = this.tabLastSyncedAt.get(tabName) || 0;
+        if (!force && Date.now() - refreshedSync < 2500) return;
+
         const remoteValues = await googleSheetsClient.readTabValues(tabName);
         if (!remoteValues) return;
         const schema = this.getSchema(tabName);
@@ -220,12 +224,37 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
       } catch (err: any) {
         console.warn(`[StorageAdapter] Live tab refresh failed for ${tabName}:`, err.message);
       } finally {
+        release();
         this.pendingTabSyncs.delete(tabName);
       }
     })();
 
     this.pendingTabSyncs.set(tabName, promise);
     await promise;
+  }
+
+  private isSeededTemplateAccountId(accountId?: string): boolean {
+    return typeof accountId === 'string' && /^acc-(me-|fze-)?[0-9]{4}$/.test(accountId.trim());
+  }
+
+  private async purgeSeededTemplateAccounts(pushRemote: boolean): Promise<void> {
+    const accountsSheet = this.sheets.get('Accounts');
+    if (!accountsSheet || accountsSheet.rows.length === 0) return;
+    const customRows = accountsSheet.rows.filter((r) => !this.isSeededTemplateAccountId(r.account_id));
+    if (customRows.length === accountsSheet.rows.length) return;
+
+    const purgedCount = accountsSheet.rows.length - customRows.length;
+    accountsSheet.rows = customRows;
+    this.tabLastSyncedAt.set('Accounts', Date.now());
+    this.saveLocalSnapshot();
+    console.log(`[StorageAdapter] Purged ${purgedCount} pre-seeded template COA accounts (preserved ${customRows.length} manual accounts).`);
+
+    if (pushRemote && googleSheetsClient.isLiveReady()) {
+      const rowsArr = customRows.map((row) =>
+        accountsSheet.headers.map((h) => (row[h] !== undefined && row[h] !== null ? row[h] : ''))
+      );
+      await googleSheetsClient.rewriteTabValues('Accounts', accountsSheet.headers, rowsArr);
+    }
   }
 
   async init(): Promise<void> {
@@ -246,16 +275,19 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
           if (syncRes.success) {
             this.coerceAllLoadedSheets();
             await this.ensureMasterSeedsForAllCompanies(true);
+            await this.purgeSeededTemplateAccounts(true);
             this.saveLocalSnapshot();
           } else {
             this.loadLocalSnapshot();
             await this.ensureMasterSeedsForAllCompanies(false);
+            await this.purgeSeededTemplateAccounts(false);
             this.saveLocalSnapshot();
           }
         } catch (err: any) {
           console.warn('[StorageAdapter] Google Sheets synchronization check:', err.message);
           this.loadLocalSnapshot();
           await this.ensureMasterSeedsForAllCompanies(false);
+          await this.purgeSeededTemplateAccounts(false);
           this.saveLocalSnapshot();
         }
       } else {
@@ -264,6 +296,7 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
           console.log('[StorageAdapter] Restored persisted state from local snapshot.');
         }
         await this.ensureMasterSeedsForAllCompanies(false);
+        await this.purgeSeededTemplateAccounts(false);
         this.saveLocalSnapshot();
       }
 
@@ -415,165 +448,231 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
   }
 
   async writeRow<T = any>(tabName: string, row: Record<string, any>, context?: SecurityContext): Promise<T> {
-    const schema = this.getSchema(tabName);
-    const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
+    const release = await this.acquireLock(`tab_${tabName}`);
+    try {
+      const schema = this.getSchema(tabName);
+      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
 
-    const rowToSave: Record<string, any> = { ...row };
+      const rowToSave: Record<string, any> = { ...row };
 
-    // Auto-generate UUID primary key if missing
-    if (!rowToSave[pkCol]) {
-      rowToSave[pkCol] = crypto.randomUUID();
-    }
-
-    // Auto-inject tenant & company context if applicable
-    if (context) {
-      if (schema.columns.some((c) => c.name === 'tenant_id') && !rowToSave.tenant_id) {
-        rowToSave.tenant_id = context.tenantId;
+      // Auto-generate UUID primary key if missing
+      if (!rowToSave[pkCol]) {
+        rowToSave[pkCol] = crypto.randomUUID();
       }
-      if (schema.columns.some((c) => c.name === 'company_id') && !rowToSave.company_id && context.companyId) {
-        rowToSave.company_id = context.companyId;
-      }
-    }
 
-    // Verify context matches row
-    if (context && rowToSave.tenant_id && rowToSave.tenant_id !== context.tenantId) {
-      throw new Error(`Security breach: Tenant ID mismatch. Cannot write record for another tenant.`);
-    }
-
-    // Timestamp injection
-    const nowIso = new Date().toISOString();
-    if (schema.columns.some((c) => c.name === 'created_at') && !rowToSave.created_at) {
-      rowToSave.created_at = nowIso;
-    }
-    if (schema.columns.some((c) => c.name === 'updated_at') && !rowToSave.updated_at) {
-      rowToSave.updated_at = nowIso;
-    }
-
-    // Schema Validation
-    this.validateRow(tabName, rowToSave, false);
-
-    // Uniqueness validation (scoped per company_id for multi-company tables on non-PK columns)
-    const sheet = this.sheets.get(tabName)!;
-    const hasCompanyIdCol = schema.columns.some((c) => c.name === 'company_id');
-    for (const col of schema.columns) {
-      if (col.unique && rowToSave[col.name] !== undefined && rowToSave[col.name] !== null && rowToSave[col.name] !== '') {
-        const duplicate = sheet.rows.find((r) => {
-          if (r[col.name] !== rowToSave[col.name]) return false;
-          if (!col.primaryKey && hasCompanyIdCol && rowToSave.company_id && r.company_id) {
-            return r.company_id === rowToSave.company_id;
-          }
-          return true;
-        });
-        if (duplicate) {
-          throw new Error(
-            `Unique constraint violated on tab [${tabName}]: Column "${col.name}" value "${rowToSave[col.name]}" already exists.`
-          );
+      // Auto-inject tenant & company context if applicable
+      if (context) {
+        if (schema.columns.some((c) => c.name === 'tenant_id') && !rowToSave.tenant_id) {
+          rowToSave.tenant_id = context.tenantId;
+        }
+        if (schema.columns.some((c) => c.name === 'company_id') && !rowToSave.company_id && context.companyId) {
+          rowToSave.company_id = context.companyId;
         }
       }
-    }
 
-    sheet.rows.push(rowToSave);
-    this.tabLastSyncedAt.set(tabName, Date.now());
-
-    // Synchronously replicate write to live Google Sheets API if service account is active
-    if (googleSheetsClient.isLiveReady()) {
-      const headers = sheet.headers;
-      const rowArr = headers.map((h) => (rowToSave[h] !== undefined && rowToSave[h] !== null ? rowToSave[h] : ''));
-      const appended = await googleSheetsClient.appendRow(tabName, rowArr, headers);
-      if (!appended && tabName !== 'AuditLogs') {
-        // Rollback local row if live Google Sheets rejected the write
-        const idx = sheet.rows.lastIndexOf(rowToSave);
-        if (idx !== -1) sheet.rows.splice(idx, 1);
-        throw new Error(`Failed to save record permanently to Google Sheets tab [${tabName}]. Please verify service account Editor permissions.`);
+      // Verify context matches row
+      if (context && rowToSave.tenant_id && rowToSave.tenant_id !== context.tenantId) {
+        throw new Error(`Security breach: Tenant ID mismatch. Cannot write record for another tenant.`);
       }
-    }
 
-    this.saveLocalSnapshot();
-    return rowToSave as T;
+      // Timestamp injection
+      const nowIso = new Date().toISOString();
+      if (schema.columns.some((c) => c.name === 'created_at') && !rowToSave.created_at) {
+        rowToSave.created_at = nowIso;
+      }
+      if (schema.columns.some((c) => c.name === 'updated_at') && !rowToSave.updated_at) {
+        rowToSave.updated_at = nowIso;
+      }
+
+      // Schema Validation
+      this.validateRow(tabName, rowToSave, false);
+
+      // Uniqueness validation (scoped per company_id for multi-company tables on non-PK columns)
+      const sheet = this.sheets.get(tabName)!;
+      const hasCompanyIdCol = schema.columns.some((c) => c.name === 'company_id');
+      for (const col of schema.columns) {
+        if (col.unique && rowToSave[col.name] !== undefined && rowToSave[col.name] !== null && rowToSave[col.name] !== '') {
+          const duplicate = sheet.rows.find((r) => {
+            if (r[col.name] !== rowToSave[col.name]) return false;
+            if (!col.primaryKey && hasCompanyIdCol && rowToSave.company_id && r.company_id) {
+              return r.company_id === rowToSave.company_id;
+            }
+            return true;
+          });
+          if (duplicate) {
+            throw new Error(
+              `Unique constraint violated on tab [${tabName}]: Column "${col.name}" value "${rowToSave[col.name]}" already exists.`
+            );
+          }
+        }
+      }
+
+      sheet.rows.push(rowToSave);
+      this.tabLastSyncedAt.set(tabName, Date.now());
+
+      // Synchronously replicate write to live Google Sheets API if service account is active
+      if (googleSheetsClient.isLiveReady()) {
+        const headers = sheet.headers;
+        const rowArr = headers.map((h) => (rowToSave[h] !== undefined && rowToSave[h] !== null ? rowToSave[h] : ''));
+        const appended = await googleSheetsClient.appendRow(tabName, rowArr, headers);
+        if (!appended && tabName !== 'AuditLogs') {
+          // Rollback local row if live Google Sheets rejected the write
+          const idx = sheet.rows.lastIndexOf(rowToSave);
+          if (idx !== -1) sheet.rows.splice(idx, 1);
+          throw new Error(`Failed to save record permanently to Google Sheets tab [${tabName}]. Please verify service account Editor permissions.`);
+        }
+        this.tabLastSyncedAt.set(tabName, Date.now());
+      }
+
+      this.saveLocalSnapshot();
+      return rowToSave as T;
+    } finally {
+      release();
+    }
   }
 
   async updateRow<T = any>(tabName: string, id: string, updates: Record<string, any>, context?: SecurityContext): Promise<T> {
-    if (googleSheetsClient.isLiveReady()) {
-      await this.syncTabFromRemote(tabName, true);
-    }
-    const schema = this.getSchema(tabName);
-    const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
-    const sheet = this.sheets.get(tabName)!;
-
-    const index = sheet.rows.findIndex((r) => r[pkCol] === id);
-    if (index === -1) {
-      throw new Error(`Record with ${pkCol}="${id}" not found in tab [${tabName}].`);
-    }
-
-    const existing = sheet.rows[index];
-
-    // Tenant check
-    if (context && existing.tenant_id && existing.tenant_id !== context.tenantId) {
-      throw new Error(`Unauthorized: Cross-tenant modification forbidden.`);
-    }
-
-    // Prevent modifying primary keys or immutable tenant IDs
-    const merged = { ...existing, ...updates, [pkCol]: id, tenant_id: existing.tenant_id };
-
-    if (schema.columns.some((c) => c.name === 'updated_at')) {
-      merged.updated_at = new Date().toISOString();
-    }
-
-    this.validateRow(tabName, merged, true);
-
-    sheet.rows[index] = merged;
-    this.tabLastSyncedAt.set(tabName, Date.now());
-
-    // Synchronously replicate update to live Google Sheets API (row index is index + 2 due to 1-indexed header)
-    if (googleSheetsClient.isLiveReady()) {
-      const headers = sheet.headers;
-      const rowArr = headers.map((h) => (merged[h] !== undefined && merged[h] !== null ? merged[h] : ''));
-      const ok = await googleSheetsClient.updateRow(tabName, index + 2, rowArr);
-      if (!ok) {
-        sheet.rows[index] = existing;
-        throw new Error(`Failed to update record permanently in Google Sheets tab [${tabName}].`);
+    const release = await this.acquireLock(`tab_${tabName}`);
+    try {
+      if (googleSheetsClient.isLiveReady()) {
+        const lastSync = this.tabLastSyncedAt.get(tabName) || 0;
+        if (Date.now() - lastSync >= 2500) {
+          const remoteValues = await googleSheetsClient.readTabValues(tabName);
+          if (remoteValues && remoteValues.length >= 1) {
+            const schema = this.getSchema(tabName);
+            const headers = schema.columns.map((c) => c.name);
+            const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
+            const records: Record<string, any>[] = [];
+            for (let r = 1; r < remoteValues.length; r++) {
+              const rowVals = remoteValues[r];
+              if (!rowVals || rowVals.length === 0 || rowVals.every((v: any) => v === '' || v === undefined)) continue;
+              const rec: Record<string, any> = {};
+              for (let c = 0; c < remoteHeaders.length; c++) {
+                const colName = remoteHeaders[c];
+                if (colName) {
+                  let cellVal = rowVals[c] !== undefined ? rowVals[c] : '';
+                  if (typeof cellVal === 'string' && cellVal.startsWith("'")) cellVal = cellVal.slice(1);
+                  rec[colName] = cellVal;
+                }
+              }
+              records.push(this.coerceRowBySchema(tabName, rec));
+            }
+            this.sheets.set(tabName, { headers, rows: records });
+          }
+        }
       }
-    }
+      const schema = this.getSchema(tabName);
+      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
+      const sheet = this.sheets.get(tabName)!;
 
-    this.saveLocalSnapshot();
-    return merged as T;
+      const index = sheet.rows.findIndex((r) => r[pkCol] === id);
+      if (index === -1) {
+        throw new Error(`Record with ${pkCol}="${id}" not found in tab [${tabName}].`);
+      }
+
+      const existing = sheet.rows[index];
+
+      // Tenant check
+      if (context && existing.tenant_id && existing.tenant_id !== context.tenantId) {
+        throw new Error(`Unauthorized: Cross-tenant modification forbidden.`);
+      }
+
+      // Prevent modifying primary keys or immutable tenant IDs
+      const merged = { ...existing, ...updates, [pkCol]: id, tenant_id: existing.tenant_id };
+
+      if (schema.columns.some((c) => c.name === 'updated_at')) {
+        merged.updated_at = new Date().toISOString();
+      }
+
+      this.validateRow(tabName, merged, true);
+
+      sheet.rows[index] = merged;
+      this.tabLastSyncedAt.set(tabName, Date.now());
+
+      // Synchronously replicate update to live Google Sheets API (row index is index + 2 due to 1-indexed header)
+      if (googleSheetsClient.isLiveReady()) {
+        const headers = sheet.headers;
+        const rowArr = headers.map((h) => (merged[h] !== undefined && merged[h] !== null ? merged[h] : ''));
+        const ok = await googleSheetsClient.updateRow(tabName, index + 2, rowArr);
+        if (!ok) {
+          sheet.rows[index] = existing;
+          throw new Error(`Failed to update record permanently in Google Sheets tab [${tabName}].`);
+        }
+        this.tabLastSyncedAt.set(tabName, Date.now());
+      }
+
+      this.saveLocalSnapshot();
+      return merged as T;
+    } finally {
+      release();
+    }
   }
 
   async deleteRow(tabName: string, id: string, context?: SecurityContext): Promise<boolean> {
-    if (googleSheetsClient.isLiveReady()) {
-      await this.syncTabFromRemote(tabName, true);
-    }
-    const schema = this.getSchema(tabName);
-    const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
-    const sheet = this.sheets.get(tabName)!;
-
-    const index = sheet.rows.findIndex((r) => r[pkCol] === id);
-    if (index === -1) return false;
-
-    const existing = sheet.rows[index];
-    if (context && existing.tenant_id && existing.tenant_id !== context.tenantId) {
-      throw new Error(`Unauthorized: Cross-tenant deletion forbidden.`);
-    }
-
-    sheet.rows.splice(index, 1);
-    this.tabLastSyncedAt.set(tabName, Date.now());
-
-    // Synchronously delete from Google Sheets if live ready
-    if (googleSheetsClient.isLiveReady()) {
-      const ok = await googleSheetsClient.deleteRow(tabName, index + 2);
-      if (!ok) {
-        sheet.rows.splice(index, 0, existing);
-        throw new Error(`Failed to delete record from Google Sheets tab [${tabName}].`);
+    const release = await this.acquireLock(`tab_${tabName}`);
+    try {
+      if (googleSheetsClient.isLiveReady()) {
+        const lastSync = this.tabLastSyncedAt.get(tabName) || 0;
+        if (Date.now() - lastSync >= 2500) {
+          const remoteValues = await googleSheetsClient.readTabValues(tabName);
+          if (remoteValues && remoteValues.length >= 1) {
+            const schema = this.getSchema(tabName);
+            const headers = schema.columns.map((c) => c.name);
+            const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
+            const records: Record<string, any>[] = [];
+            for (let r = 1; r < remoteValues.length; r++) {
+              const rowVals = remoteValues[r];
+              if (!rowVals || rowVals.length === 0 || rowVals.every((v: any) => v === '' || v === undefined)) continue;
+              const rec: Record<string, any> = {};
+              for (let c = 0; c < remoteHeaders.length; c++) {
+                const colName = remoteHeaders[c];
+                if (colName) {
+                  let cellVal = rowVals[c] !== undefined ? rowVals[c] : '';
+                  if (typeof cellVal === 'string' && cellVal.startsWith("'")) cellVal = cellVal.slice(1);
+                  rec[colName] = cellVal;
+                }
+              }
+              records.push(this.coerceRowBySchema(tabName, rec));
+            }
+            this.sheets.set(tabName, { headers, rows: records });
+          }
+        }
       }
-    }
+      const schema = this.getSchema(tabName);
+      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
+      const sheet = this.sheets.get(tabName)!;
 
-    this.saveLocalSnapshot();
-    return true;
+      const index = sheet.rows.findIndex((r) => r[pkCol] === id);
+      if (index === -1) return false;
+
+      const existing = sheet.rows[index];
+      if (context && existing.tenant_id && existing.tenant_id !== context.tenantId) {
+        throw new Error(`Unauthorized: Cross-tenant deletion forbidden.`);
+      }
+
+      sheet.rows.splice(index, 1);
+      this.tabLastSyncedAt.set(tabName, Date.now());
+
+      // Synchronously delete from Google Sheets if live ready
+      if (googleSheetsClient.isLiveReady()) {
+        const ok = await googleSheetsClient.deleteRow(tabName, index + 2);
+        if (!ok) {
+          sheet.rows.splice(index, 0, existing);
+          throw new Error(`Failed to delete record from Google Sheets tab [${tabName}].`);
+        }
+        this.tabLastSyncedAt.set(tabName, Date.now());
+      }
+
+      this.saveLocalSnapshot();
+      return true;
+    } finally {
+      release();
+    }
   }
 
   async batchWrite<T = any>(tabName: string, rows: Record<string, any>[], context?: SecurityContext): Promise<T[]> {
     if (rows.length === 0) return [];
-    const release = await this.acquireLock(`batch_${tabName}`);
+    const release = await this.acquireLock(`tab_${tabName}`);
     try {
       const schema = this.getSchema(tabName);
       const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
@@ -634,6 +733,7 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
           sheet.rows.splice(sheet.rows.length - preparedRows.length, preparedRows.length);
           throw new Error(`Failed to batch save records permanently to Google Sheets tab [${tabName}].`);
         }
+        this.tabLastSyncedAt.set(tabName, Date.now());
       }
 
       this.saveLocalSnapshot();
@@ -689,6 +789,7 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
       if (liveStatus.liveStatus === 'CONNECTED') {
         const bootstrapResult = await googleSheetsClient.initializeRemoteSpreadsheet(this.sheets);
         await this.ensureMasterSeedsForAllCompanies(true);
+        await this.purgeSeededTemplateAccounts(true);
         let refreshedTotalRows = 0;
         for (const sheet of this.sheets.values()) {
           refreshedTotalRows += sheet.rows.length;
@@ -1020,28 +1121,14 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
       }
     }
 
-    // 5. Chart of Accounts, Warehouses, Bank Accounts, Approval Workflows across ALL 3 Companies
-    const seedAccounts = this.getStandardCoaTemplate();
-    const accountsSheet = this.sheets.get('Accounts')!;
+    // 5. Warehouses, Bank Accounts, Approval Workflows across ALL 3 Companies
+    // (Chart of Accounts intentionally starts empty so users add their own accounts manually)
     const whSheet = this.sheets.get('Warehouses')!;
     const bankSheet = this.sheets.get('BankAccounts')!;
     const awSheet = this.sheets.get('ApprovalWorkflows')!;
 
     for (const comp of cemconCompanies) {
       const idPrefix = comp.id === compMechId ? '' : `${comp.prefix}-`;
-
-      for (const a of seedAccounts) {
-        accountsSheet.rows.push({
-          account_id: comp.id === compMechId ? a.id : `acc-${comp.prefix}-${a.code}`,
-          tenant_id: tenantId,
-          company_id: comp.id,
-          account_code: a.code,
-          account_name: a.name,
-          account_type: a.type,
-          normal_balance: a.normal,
-          is_active: true,
-        });
-      }
 
       whSheet.rows.push(
         {
@@ -1136,46 +1223,6 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
     }
   }
 
-  private getStandardCoaTemplate() {
-    return [
-      { id: 'acc-1010', code: '1010', name: 'Cash and Bank - Emirates NBD Corporate (AED)', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1012', code: '1012', name: 'Cash and Bank - Abu Dhabi Commercial Bank Escrow (AED)', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1015', code: '1015', name: 'Cash and Bank - First Abu Dhabi Bank L/C Facility (AED)', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1018', code: '1018', name: 'Petty Cash Operating Float - Al Quoz Yard (AED)', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1020', code: '1020', name: 'Accounts Receivable (Trade Debtors)', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1030', code: '1030', name: 'Post-Dated Cheques in Safe (Receivable)', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1040', code: '1040', name: 'Raw Material Inventory & Structural Steel', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1050', code: '1050', name: 'Advances & Security Deposits to Suppliers', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1510', code: '1510', name: 'Workshop Land & Fabrication Yard Facilities', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1520', code: '1520', name: 'Heavy Cranes & Overhead Gantry Equipment', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1530', code: '1530', name: 'CNC Plasma Cutting & Hydraulic Press Machinery', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1540', code: '1540', name: 'Commercial Fleet Trucks & Heavy Trailers', type: 'ASSET', normal: 'DEBIT' },
-      { id: 'acc-1590', code: '1590', name: 'Accumulated Depreciation (Plant & Machinery)', type: 'ASSET', normal: 'CREDIT' },
-      { id: 'acc-2010', code: '2010', name: 'Accounts Payable (Trade Creditors)', type: 'LIABILITY', normal: 'CREDIT' },
-      { id: 'acc-2020', code: '2020', name: 'VAT Payable (UAE FTA 5%)', type: 'LIABILITY', normal: 'CREDIT' },
-      { id: 'acc-2030', code: '2030', name: 'PDC Cheques Issued (Payable)', type: 'LIABILITY', normal: 'CREDIT' },
-      { id: 'acc-2040', code: '2040', name: 'Accrued Salaries & Workshop Wages', type: 'LIABILITY', normal: 'CREDIT' },
-      { id: 'acc-2050', code: '2050', name: 'Customer Advances & Mobilization Deposits', type: 'LIABILITY', normal: 'CREDIT' },
-      { id: 'acc-2510', code: '2510', name: 'Bank Term Facility (Heavy Machinery Financing)', type: 'LIABILITY', normal: 'CREDIT' },
-      { id: 'acc-2520', code: '2520', name: 'Provision for End of Service Indemnity (EOSB)', type: 'LIABILITY', normal: 'CREDIT' },
-      { id: 'acc-3010', code: '3010', name: 'Paid-up Share Capital', type: 'EQUITY', normal: 'CREDIT' },
-      { id: 'acc-3020', code: '3020', name: 'Statutory Legal Reserve', type: 'EQUITY', normal: 'CREDIT' },
-      { id: 'acc-3030', code: '3030', name: 'Retained Earnings', type: 'EQUITY', normal: 'CREDIT' },
-      { id: 'acc-4010', code: '4010', name: 'Heavy Structural Steel Fabrication Revenue', type: 'REVENUE', normal: 'CREDIT' },
-      { id: 'acc-4020', code: '4020', name: 'ASME Pressure Vessel & Piping Revenue', type: 'REVENUE', normal: 'CREDIT' },
-      { id: 'acc-4030', code: '4030', name: 'MEP & Site Erection Contracting Revenue', type: 'REVENUE', normal: 'CREDIT' },
-      { id: 'acc-5010', code: '5010', name: 'Cost of Goods Sold - Direct Steel & Plates', type: 'EXPENSE', normal: 'DEBIT' },
-      { id: 'acc-5020', code: '5020', name: 'Direct Labor & Workshop Welder Wages', type: 'EXPENSE', normal: 'DEBIT' },
-      { id: 'acc-5030', code: '5030', name: 'Equipment Depreciation & Machinery Maintenance', type: 'EXPENSE', normal: 'DEBIT' },
-      { id: 'acc-5040', code: '5040', name: 'Job Subcontracting & Third-Party NDT Testing', type: 'EXPENSE', normal: 'DEBIT' },
-      { id: 'acc-6010', code: '6010', name: 'Administrative & Executive Salaries', type: 'EXPENSE', normal: 'DEBIT' },
-      { id: 'acc-6020', code: '6020', name: 'Fabrication Yard Rent & Municipal Taxes', type: 'EXPENSE', normal: 'DEBIT' },
-      { id: 'acc-6030', code: '6030', name: 'DEWA Utilities & Industrial Power Fuel', type: 'EXPENSE', normal: 'DEBIT' },
-      { id: 'acc-6040', code: '6040', name: 'Fleet Insurance, Diesel & Transport Road Tolls', type: 'EXPENSE', normal: 'DEBIT' },
-      { id: 'acc-7010', code: '7010', name: 'UAE Corporate Tax Expense (9%)', type: 'EXPENSE', normal: 'DEBIT' },
-    ];
-  }
-
   /**
    * Ensures all 3 companies have complete master configuration rows even when hydrating
    * from an existing Google Sheet that previously only seeded Company 1.
@@ -1213,7 +1260,6 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
       { name: 'QA/QC ( Quality Assurance & Quality Control)', code: 'QA-QC' },
       { name: 'HSE( Health , Safety & Environment)', code: 'HSE' },
     ];
-    const coaTemplate = this.getStandardCoaTemplate();
 
     for (const comp of companies) {
       const idPrefix = comp.id === 'comp-cemcon-mech-01' ? '' : `${comp.prefix}-`;
@@ -1261,23 +1307,6 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
             name: d.name,
             code: d.code,
             status: 'ACTIVE',
-          }
-        );
-      }
-
-      for (const a of coaTemplate) {
-        await appendIfMissing(
-          'Accounts',
-          (r) => r.company_id === comp.id && r.account_code === a.code,
-          {
-            account_id: comp.id === 'comp-cemcon-mech-01' ? a.id : `acc-${comp.prefix}-${a.code}`,
-            tenant_id: tenantId,
-            company_id: comp.id,
-            account_code: a.code,
-            account_name: a.name,
-            account_type: a.type,
-            normal_balance: a.normal,
-            is_active: true,
           }
         );
       }
