@@ -38,6 +38,7 @@ import {
 import { HRPrintableForms } from './HRPrintableForms';
 import { DocumentExpiryModal, ExpiryItem } from './DocumentExpiryModal';
 import { MonthlyAttendanceModule } from './MonthlyAttendanceModule';
+import { EmployeeFormModal } from './EmployeeFormModal';
 
 interface HRAdministrationModuleProps {
   session: any;
@@ -90,6 +91,7 @@ export const HRAdministrationModule: React.FC<HRAdministrationModuleProps> = ({
 
   // Modals
   const [isRegisteringEmp, setIsRegisteringEmp] = useState(false);
+  const [editingEmp, setEditingEmp] = useState<any | null>(null);
   const [isAddingReq, setIsAddingReq] = useState(false);
   const [isAddingCandidate, setIsAddingCandidate] = useState(false);
   const [isAddingInsurance, setIsAddingInsurance] = useState(false);
@@ -98,24 +100,6 @@ export const HRAdministrationModule: React.FC<HRAdministrationModuleProps> = ({
   const [isAddingMaintenance, setIsAddingMaintenance] = useState(false);
   const [isAddingClearance, setIsAddingClearance] = useState(false);
   const [isMarkingAttendance, setIsMarkingAttendance] = useState(false);
-
-  // New Employee Form State
-  const [newEmpNo, setNewEmpNo] = useState('');
-  const [newEmpName, setNewEmpName] = useState('');
-  const [newEmpDesignation, setNewEmpDesignation] = useState('');
-  const [newEmpDept, setNewEmpDept] = useState('');
-  const [newEmpEmail, setNewEmpEmail] = useState('');
-  const [newEmpPhone, setNewEmpPhone] = useState('');
-  const [newEmpJoiningDate, setNewEmpJoiningDate] = useState(new Date().toISOString().split('T')[0]);
-  const [newEmpPhoto, setNewEmpPhoto] = useState('https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80');
-
-  // Passport & Status State for Employee Registration
-  const [newEmpPassportNo, setNewEmpPassportNo] = useState('');
-  const [newEmpPassportExpiry, setNewEmpPassportExpiry] = useState('');
-  const [newEmpPassportIssue, setNewEmpPassportIssue] = useState('');
-  const [newEmpNationality, setNewEmpNationality] = useState('');
-  const [newEmpPassportPlace, setNewEmpPassportPlace] = useState('');
-  const [newEmpStatus, setNewEmpStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
   const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
 
   // Load HR Data
@@ -248,62 +232,7 @@ export const HRAdministrationModule: React.FC<HRAdministrationModuleProps> = ({
   const expiryItems = getExpiryItems();
   const urgentExpiries = expiryItems.filter((i) => i.daysRemaining <= 30);
 
-  // Handler: Register New Employee
-  const handleRegisterEmployee = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newEmpNo || !newEmpName || !newEmpDesignation || !newEmpDept || !newEmpEmail) return;
-
-    try {
-      const res = await fetch('/api/employees', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          employee_no: newEmpNo.trim().toUpperCase(),
-          full_name: newEmpName.trim(),
-          designation: newEmpDesignation.trim(),
-          department_id: newEmpDept,
-          email: newEmpEmail.trim(),
-          phone: newEmpPhone.trim(),
-          joining_date: newEmpJoiningDate,
-          profile_photo: newEmpPhoto,
-          status: newEmpStatus,
-          passport_no: newEmpPassportNo.trim().toUpperCase(),
-          passport_expiry_date: newEmpPassportExpiry || null,
-          passport_issue_date: newEmpPassportIssue || null,
-          passport_country: newEmpNationality.trim(),
-          passport_place_of_issue: newEmpPassportPlace.trim(),
-          nationality: newEmpNationality.trim(),
-        }),
-      });
-
-      if (res.ok) {
-        const createdEmp = await res.json().catch(() => null);
-        if (createdEmp && createdEmp.employee_id && onEmployeeCreated) {
-          onEmployeeCreated(createdEmp);
-        }
-        setIsRegisteringEmp(false);
-        setNewEmpNo('');
-        setNewEmpName('');
-        setNewEmpDesignation('');
-        setNewEmpEmail('');
-        setNewEmpPhone('');
-        setNewEmpPassportNo('');
-        setNewEmpPassportExpiry('');
-        setNewEmpPassportIssue('');
-        setNewEmpNationality('');
-        setNewEmpPassportPlace('');
-        setNewEmpStatus('ACTIVE');
-        onRefreshEmployees();
-        fetchHRData();
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        alert(`Error registering employee: ${errData.error || 'Server rejected creation'}`);
-      }
-    } catch (err: any) {
-      console.error('Failed to create employee:', err);
-      alert(`Error creating employee: ${err.message}`);
-    }
-  };
+  // Employee created/edited persistence handled by EmployeeFormModal
 
   // Handler: Update Employee Status (Active / Inactive toggle & dropdown)
   const handleUpdateEmployeeStatus = async (employeeId: string, newStatus: string) => {
@@ -753,12 +682,14 @@ export const HRAdministrationModule: React.FC<HRAdministrationModuleProps> = ({
                   <tr>
                     <th className="py-3 px-4 font-semibold">Employee</th>
                     <th className="py-3 px-4 font-semibold">Department</th>
+                    <th className="py-3 px-4 font-semibold">Salary (AED)</th>
                     <th className="py-3 px-4 font-semibold">Passport Details</th>
                     <th className="py-3 px-4 font-semibold">Contact Info</th>
                     <th className="py-3 px-4 font-semibold">Joining Date</th>
                     <th className="py-3 px-4 font-semibold">Cancellation Date</th>
                     <th className="py-3 px-4 font-semibold">Documents</th>
                     <th className="py-3 px-4 font-semibold">Status (Active / Inactive)</th>
+                    <th className="py-3 px-4 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
@@ -781,7 +712,7 @@ export const HRAdministrationModule: React.FC<HRAdministrationModuleProps> = ({
                     if (filtered.length === 0) {
                       return (
                         <tr>
-                          <td colSpan={8} className="py-12 text-center text-slate-500">
+                          <td colSpan={10} className="py-12 text-center text-slate-500">
                             <div className="flex flex-col items-center justify-center gap-2">
                               <UserCheck className="h-8 w-8 text-slate-600" />
                               <p className="text-sm font-semibold text-slate-400">No personnel registered yet</p>
@@ -842,6 +773,22 @@ export const HRAdministrationModule: React.FC<HRAdministrationModuleProps> = ({
                             <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-800 text-blue-300 border border-slate-700">
                               {dept ? dept.name : emp.department_id}
                             </span>
+                          </td>
+
+                          {/* Salary (AED) */}
+                          <td className="py-3 px-4 font-mono text-[11px]">
+                            {Number(emp.base_salary || 0) > 0 ? (
+                              <div>
+                                <div className="font-bold text-emerald-400">
+                                  AED {Number(emp.base_salary).toLocaleString()}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {emp.salary_type || 'FIXED'}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-slate-500 italic text-[11px]">Not set</span>
+                            )}
                           </td>
 
                           {/* Passport Details */}
@@ -951,6 +898,18 @@ export const HRAdministrationModule: React.FC<HRAdministrationModuleProps> = ({
                                 <RefreshCw className="h-3.5 w-3.5 text-blue-400 animate-spin flex-shrink-0" />
                               )}
                             </div>
+                          </td>
+
+                          {/* Edit Employee */}
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setEditingEmp(emp)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-300 border border-slate-700 text-[11px] font-semibold transition"
+                              title="Edit Employee Info & Salary"
+                            >
+                              <Edit className="h-3 w-3" /> Edit
+                            </button>
                           </td>
                         </tr>
                       );
@@ -1655,216 +1614,26 @@ export const HRAdministrationModule: React.FC<HRAdministrationModuleProps> = ({
         }}
       />
 
-      {/* MODAL: REGISTER PERSONNEL */}
-      {isRegisteringEmp && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fadeIn">
-          <div className="relative w-full max-w-xl max-h-[90vh] overflow-y-auto bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-6">
-            <h3 className="text-base font-bold text-white mb-1 flex items-center gap-2">
-              <UserCheck className="h-5 w-5 text-indigo-400" /> Register Enterprise Personnel
-            </h3>
-            <p className="text-xs text-slate-400 mb-4">
-              Add personnel master data with official passport details, mapped to department and operating entity.
-            </p>
-
-            <form onSubmit={handleRegisterEmployee} className="space-y-4 text-xs">
-              {/* Basic Identification */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Employee ID Number *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. EMP-1012"
-                    value={newEmpNo}
-                    onChange={(e) => setNewEmpNo(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 focus:ring-1 focus:ring-blue-500 font-mono uppercase"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Assigned Department *</label>
-                  <select
-                    required
-                    value={newEmpDept}
-                    onChange={(e) => setNewEmpDept(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 focus:ring-1 focus:ring-blue-500"
-                  >
-                    <option value="">Select Department...</option>
-                    {departments.map((d) => (
-                      <option key={d.department_id} value={d.department_id}>
-                        {d.name} ({d.code})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Employee Status *</label>
-                  <select
-                    value={newEmpStatus}
-                    onChange={(e) => setNewEmpStatus(e.target.value as any)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 font-semibold focus:ring-1 focus:ring-blue-500"
-                  >
-                    <option value="ACTIVE" className="text-emerald-400 font-bold">Active</option>
-                    <option value="INACTIVE" className="text-rose-400 font-bold">Inactive</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Full Legal Name *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Farooq Qasim"
-                    value={newEmpName}
-                    onChange={(e) => setNewEmpName(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Designation / Role *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Senior Welding Inspector"
-                    value={newEmpDesignation}
-                    onChange={(e) => setNewEmpDesignation(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Official Email *</label>
-                  <input
-                    type="email"
-                    required
-                    placeholder="e.g. employee@cemcon.ae"
-                    value={newEmpEmail}
-                    onChange={(e) => setNewEmpEmail(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Contact Phone</label>
-                  <input
-                    type="text"
-                    placeholder="+971-50-..."
-                    value={newEmpPhone}
-                    onChange={(e) => setNewEmpPhone(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 focus:ring-1 focus:ring-blue-500 font-mono"
-                  />
-                </div>
-              </div>
-
-              {/* PASSPORT & TRAVEL DOCUMENT DETAILS SECTION */}
-              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                    <span className="font-bold text-white text-xs uppercase tracking-wider">Employee Passport Details</span>
-                  </div>
-                  <span className="text-[10px] text-emerald-400 font-mono">HR Compliance</span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-300 font-medium mb-1">Passport Number</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. M12345678"
-                      value={newEmpPassportNo}
-                      onChange={(e) => setNewEmpPassportNo(e.target.value)}
-                      className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 font-mono uppercase focus:ring-1 focus:ring-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-300 font-medium mb-1">Nationality / Country</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. United Arab Emirates, Pakistan, India..."
-                      value={newEmpNationality}
-                      onChange={(e) => setNewEmpNationality(e.target.value)}
-                      className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 focus:ring-1 focus:ring-emerald-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-slate-300 font-medium mb-1">Passport Expiry Date</label>
-                    <input
-                      type="date"
-                      value={newEmpPassportExpiry}
-                      onChange={(e) => setNewEmpPassportExpiry(e.target.value)}
-                      className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 font-mono focus:ring-1 focus:ring-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-300 font-medium mb-1">Passport Issue Date</label>
-                    <input
-                      type="date"
-                      value={newEmpPassportIssue}
-                      onChange={(e) => setNewEmpPassportIssue(e.target.value)}
-                      className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 font-mono focus:ring-1 focus:ring-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-300 font-medium mb-1">Place of Issue</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Dubai, Islamabad..."
-                      value={newEmpPassportPlace}
-                      onChange={(e) => setNewEmpPassportPlace(e.target.value)}
-                      className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 focus:ring-1 focus:ring-emerald-500"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Joining Date *</label>
-                  <input
-                    type="date"
-                    required
-                    value={newEmpJoiningDate}
-                    onChange={(e) => setNewEmpJoiningDate(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 focus:ring-1 focus:ring-blue-500 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Profile Photo URL (Optional)</label>
-                  <input
-                    type="url"
-                    placeholder="https://..."
-                    value={newEmpPhoto}
-                    onChange={(e) => setNewEmpPhoto(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 focus:ring-1 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setIsRegisteringEmp(false)}
-                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold transition shadow-sm"
-                >
-                  Register Employee
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* MODAL: REGISTER / EDIT PERSONNEL */}
+      <EmployeeFormModal
+        isOpen={isRegisteringEmp || !!editingEmp}
+        mode={editingEmp ? 'edit' : 'create'}
+        employee={editingEmp}
+        departments={departments}
+        onClose={() => {
+          setIsRegisteringEmp(false);
+          setEditingEmp(null);
+        }}
+        onSaved={(savedEmp, modalMode) => {
+          if (modalMode === 'edit' && onEmployeeStatusUpdated) {
+            onEmployeeStatusUpdated(savedEmp);
+          } else if (modalMode === 'create' && onEmployeeCreated) {
+            onEmployeeCreated(savedEmp);
+          }
+          onRefreshEmployees();
+          fetchHRData();
+        }}
+      />
     </div>
   );
 };

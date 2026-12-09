@@ -119,8 +119,8 @@ export function exportJobEstimationPdf({
     doc.saveGraphicsState();
     doc.setTextColor(242, 245, 249);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(48);
-    doc.text('CEMCON ESTIMATE', pageWidth / 2, 140, {
+    doc.setFontSize(46);
+    doc.text('CEMCON JOB COSTING', pageWidth / 2, 140, {
       align: 'center',
       angle: 32,
     });
@@ -159,7 +159,7 @@ export function exportJobEstimationPdf({
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
-    doc.text('JOB COST ESTIMATION', badgeX + badgeW / 2, margin + 4.8, { align: 'center' });
+    doc.text('ACTUAL JOB COSTING', badgeX + badgeW / 2, margin + 4.8, { align: 'center' });
 
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'bold');
@@ -169,7 +169,7 @@ export function exportJobEstimationPdf({
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.text(
-      `REV: ${estimation.revision || 'R0'}  •  JOB NO: #${estimation.job_number}`,
+      `STAGE: ${estimation.revision || 'ACTUAL'}  •  JOB NO: #${estimation.job_number}`,
       pageWidth - margin,
       margin + 16,
       { align: 'right' }
@@ -186,7 +186,7 @@ export function exportJobEstimationPdf({
       doc.setFontSize(6.5);
       doc.setTextColor(148, 163, 184);
       doc.text(
-        `Page ${pageNumber} • CONFIDENTIAL COMMERCIAL ESTIMATE • CEMCON ERP ENGINE`,
+        `Page ${pageNumber} • CONFIDENTIAL ACTUAL JOB COST REPORT • CEMCON ERP ENGINE`,
         pageWidth / 2,
         pageHeight - 6,
         { align: 'center' }
@@ -218,7 +218,7 @@ export function exportJobEstimationPdf({
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text('ENGINEERING ESTIMATION & COST BREAKDOWN REPORT', margin + 3, curY + 4.8);
+  doc.text('ACTUAL JOB COSTING & EXPENSE BREAKDOWN REPORT', margin + 3, curY + 4.8);
 
   const statusColor: [number, number, number] =
     estimation.status === 'APPROVED' ? [22, 101, 52] : estimation.status === 'SUBMITTED' ? [29, 78, 216] : [146, 64, 14];
@@ -289,16 +289,16 @@ export function exportJobEstimationPdf({
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
-  doc.text('1. JOB COST & COMMERCIAL SUMMARY', margin + 3, curY + 4);
+  doc.text('1. ACTUAL JOB COST & COMMERCIAL SUMMARY', margin + 3, curY + 4);
   curY += 7;
 
-  // 4 Top Metric Cards (Total Job Cost, Target Selling Price, Gross Profit, Markup %)
+  // 4 Top Metric Cards
   const cardW = (contentWidth - 6) / 4;
   const cards = [
-    { label: 'TOTAL JOB COST', val: `${estimation.currency} ${Number(estimation.total_job_cost).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, sub: 'Sum of all 4 cost elements', color: [239, 246, 255], border: [191, 219, 254], text: [30, 64, 175] },
-    { label: 'SELLING PRICE (TARGET)', val: `${estimation.currency} ${Number(estimation.selling_price || estimation.contract_target_price || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, sub: 'Commercial bid price', color: [240, 253, 244], border: [187, 247, 208], text: [22, 101, 52] },
-    { label: 'ESTIMATED GROSS PROFIT', val: `${estimation.currency} ${Number(estimation.estimated_gross_profit || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, sub: 'Price minus Total Cost', color: [248, 250, 252], border: [226, 232, 240], text: [15, 23, 42] },
-    { label: 'PROJECTED MARGIN %', val: `${Number(estimation.markup_margin_percent || 0).toFixed(1)}%`, sub: 'Gross profit on cost', color: [254, 243, 199], border: [253, 230, 138], text: [146, 64, 14] },
+    { label: 'TOTAL ACTUAL COST', val: `${estimation.currency} ${Number(estimation.total_job_cost).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, sub: 'Sum of all 4 incurred elements', color: [239, 246, 255], border: [191, 219, 254], text: [30, 64, 175] },
+    { label: 'INVOICED / CONTRACT', val: `${estimation.currency} ${Number(estimation.selling_price || estimation.contract_target_price || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, sub: 'Actual contract value', color: [240, 253, 244], border: [187, 247, 208], text: [22, 101, 52] },
+    { label: 'ACTUAL GROSS PROFIT', val: `${estimation.currency} ${Number(estimation.estimated_gross_profit || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, sub: 'Invoiced minus Actual Cost', color: [248, 250, 252], border: [226, 232, 240], text: [15, 23, 42] },
+    { label: 'ACTUAL MARGIN %', val: `${Number(estimation.markup_margin_percent || 0).toFixed(1)}%`, sub: 'Realized margin on cost', color: [254, 243, 199], border: [253, 230, 138], text: [146, 64, 14] },
   ];
 
   cards.forEach((c, i) => {
@@ -328,10 +328,10 @@ export function exportJobEstimationPdf({
   // Cost Element Breakdown Summary Bar Table
   const totalCostVal = Math.max(Number(estimation.total_job_cost), 1);
   const elements = [
-    { title: 'Labour & Manpower Cost', amount: Number(estimation.total_labour_cost), pct: (Number(estimation.total_labour_cost) / totalCostVal) * 100, note: `${estimation.total_manhours} Budgeted Manhours` },
-    { title: 'Material Cost (Raw Materials)', amount: Number(estimation.total_material_cost), pct: (Number(estimation.total_material_cost) / totalCostVal) * 100, note: `${materialItems.length} BOM Items` },
-    { title: 'Subcontractor Expenses', amount: Number(estimation.total_subcontract_cost), pct: (Number(estimation.total_subcontract_cost) / totalCostVal) * 100, note: `${subcontractItems.length} Subcontract Scopes` },
-    { title: 'Miscellaneous Expenses', amount: Number(estimation.total_misc_cost), pct: (Number(estimation.total_misc_cost) / totalCostVal) * 100, note: `${miscItems.length} Misc Allocations` },
+    { title: 'Labour & Manpower Cost', amount: Number(estimation.total_labour_cost), pct: (Number(estimation.total_labour_cost) / totalCostVal) * 100, note: `${estimation.total_manhours} Logged Manhours` },
+    { title: 'Material Cost (Raw Materials)', amount: Number(estimation.total_material_cost), pct: (Number(estimation.total_material_cost) / totalCostVal) * 100, note: `${materialItems.length} Actual Items` },
+    { title: 'Subcontractor Expenses', amount: Number(estimation.total_subcontract_cost), pct: (Number(estimation.total_subcontract_cost) / totalCostVal) * 100, note: `${subcontractItems.length} Actual Scopes` },
+    { title: 'Miscellaneous Expenses', amount: Number(estimation.total_misc_cost), pct: (Number(estimation.total_misc_cost) / totalCostVal) * 100, note: `${miscItems.length} Actual Items` },
   ];
 
   doc.setFillColor(241, 245, 249);
@@ -341,7 +341,7 @@ export function exportJobEstimationPdf({
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(6.5);
   doc.text('COST ELEMENT', margin + 3, curY + 3.5);
-  doc.text('BUDGET ALLOCATION (AED)', margin + 80, curY + 3.5);
+  doc.text('ACTUAL INCURRED (AED)', margin + 80, curY + 3.5);
   doc.text('SHARE %', margin + 130, curY + 3.5);
   doc.text('REMARKS', margin + 155, curY + 3.5);
   curY += 5;
@@ -594,7 +594,7 @@ export function exportJobEstimationPdf({
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
-  doc.text('GRAND TOTAL ESTIMATED JOB COST:', margin + 4, curY + 7);
+  doc.text('GRAND TOTAL ACTUAL JOB COST:', margin + 4, curY + 7);
   doc.setFontSize(10.5);
   doc.text(
     `${estimation.currency} ${Number(estimation.total_job_cost).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
@@ -604,7 +604,7 @@ export function exportJobEstimationPdf({
   );
   curY += 14;
 
-  // 9. Notes & Assumptions
+  // 9. Costing Notes & Remarks
   checkPageBreak(20);
   doc.setDrawColor(203, 213, 225);
   doc.setFillColor(248, 250, 252);
@@ -612,11 +612,11 @@ export function exportJobEstimationPdf({
   doc.setTextColor(71, 85, 105);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(6.5);
-  doc.text('ESTIMATION NOTES & COMMERCIAL ASSUMPTIONS:', margin + 3, curY + 4);
+  doc.text('ACTUAL JOB COSTING NOTES & REMARKS:', margin + 3, curY + 4);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(51, 65, 85);
   doc.setFontSize(6.5);
-  const notesText = estimation.notes || '1. All material prices based on current mill quotations and subject to steel price index fluctuations.\n2. Subcontract services subject to approval of third-party inspection agency (TPI) and client vendor list.\n3. Fabrication to be executed strictly in accordance with approved quality plan (ITP) and ASME codes.';
+  const notesText = estimation.notes || 'Recorded from actual timesheets, supplier purchase invoices, subcontract bills, and direct job expenses.';
   const splitNotes = doc.splitTextToSize(notesText, contentWidth - 6);
   doc.text(splitNotes, margin + 3, curY + 7.5);
   curY += 15;
@@ -625,7 +625,7 @@ export function exportJobEstimationPdf({
   checkPageBreak(30);
   const sigColW = (contentWidth - 6) / 3;
   const sigs = [
-    { title: 'PREPARED BY', name: estimation.prepared_by || 'Lead Estimator', role: 'Cost Estimation Engineer' },
+    { title: 'PREPARED BY', name: estimation.prepared_by || 'Cost Controller', role: 'Job Costing & Operations' },
     { title: 'CHECKED & VERIFIED BY', name: estimation.reviewed_by || 'Finance Controller', role: 'Technical / Finance Lead' },
     { title: 'APPROVED BY', name: estimation.approved_by || 'Managing Director', role: 'Commercial Director / MD' },
   ];
@@ -667,14 +667,14 @@ export function exportJobEstimationPdf({
     doc.setFontSize(6.5);
     doc.setTextColor(148, 163, 184);
     doc.text(
-      `Page ${i} of ${totalPages} • CONFIDENTIAL COMMERCIAL ESTIMATE • CEMCON ERP ENGINE`,
+      `Page ${i} of ${totalPages} • CONFIDENTIAL ACTUAL JOB COST REPORT • CEMCON ERP ENGINE`,
       pageWidth / 2,
       pageHeight - 6,
       { align: 'center' }
     );
   }
 
-  const filename = `${estimation.estimation_no}_Job_${estimation.job_number}_Estimation.pdf`;
+  const filename = `${estimation.estimation_no}_Job_${estimation.job_number}_Costing.pdf`;
   doc.save(filename);
   return filename;
 }

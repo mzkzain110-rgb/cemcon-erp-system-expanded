@@ -160,6 +160,13 @@ export const ERP_TAB_SCHEMAS: Record<string, TabSchema> = {
       { name: 'passport_place_of_issue', type: 'string', required: false },
       { name: 'nationality', type: 'string', required: false },
       { name: 'profile_photo', type: 'string', required: false },
+      { name: 'salary_type', type: 'string', required: false, allowedValues: ['FIXED', 'FIXED_PLUS_OT', 'PER_DAY', 'PER_HOUR'] },
+      { name: 'base_salary', type: 'decimal', required: false },
+      { name: 'overtime_rate', type: 'decimal', required: false },
+      { name: 'housing_allowance', type: 'decimal', required: false },
+      { name: 'transport_allowance', type: 'decimal', required: false },
+      { name: 'other_allowances', type: 'decimal', required: false },
+      { name: 'currency', type: 'string', required: false },
       { name: 'created_at', type: 'date-iso', required: true },
     ]
   },
@@ -655,7 +662,7 @@ export const ERP_TAB_SCHEMAS: Record<string, TabSchema> = {
       { name: 'total_misc_cost', type: 'decimal', required: true },
       { name: 'misc_breakdown_json', type: 'string', required: true },
       // Signatures & metadata
-      { name: 'prepared_by', type: 'string', required: true },
+      { name: 'prepared_by', type: 'string', required: false },
       { name: 'reviewed_by', type: 'string', required: false },
       { name: 'approved_by', type: 'string', required: false },
       { name: 'notes', type: 'string', required: false },

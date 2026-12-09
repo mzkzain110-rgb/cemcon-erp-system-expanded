@@ -59,7 +59,14 @@ export const MonthlyAttendanceModule: React.FC<MonthlyAttendanceModuleProps> = (
   const today = new Date();
   const [selectedYear, setSelectedYear] = useState<number>(today.getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<number>(today.getMonth() + 1);
-  const [totalDaysInMonth, setTotalDaysInMonth] = useState<number>(30);
+  const [totalDaysInMonth, setTotalDaysInMonth] = useState<number>(() =>
+    new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate()
+  );
+
+  useEffect(() => {
+    const calDays = new Date(selectedYear, selectedMonth, 0).getDate();
+    setTotalDaysInMonth(calDays);
+  }, [selectedYear, selectedMonth]);
 
   const [selectedDeptFilter, setSelectedDeptFilter] = useState<string>('ALL');
   const [selectedJobFilter, setSelectedJobFilter] = useState<string>('ALL');
@@ -506,7 +513,7 @@ export const MonthlyAttendanceModule: React.FC<MonthlyAttendanceModuleProps> = (
               STANDARD SHIFT: 8.0 HOURS
             </span>
             <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/30 font-mono text-[10px] font-bold">
-              30 DAYS PERIOD
+              {totalDaysInMonth} DAYS PERIOD
             </span>
             <span className="px-2 py-0.5 rounded bg-purple-500/10 text-purple-400 border border-purple-500/30 font-mono text-[10px] font-bold">
               GOOGLE SHEETS SYNC
@@ -555,10 +562,10 @@ export const MonthlyAttendanceModule: React.FC<MonthlyAttendanceModuleProps> = (
           <button
             onClick={handleMarkAllPresent}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition"
-            title="Pre-fills all 30 days with P (8.0 Hours) for filtered employees"
+            title={`Pre-fills all ${totalDaysInMonth} days with P (8.0 Hours) for filtered employees`}
           >
             <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-            Fill 30 Days (P)
+            Fill {totalDaysInMonth} Days (P)
           </button>
 
           <button
@@ -708,7 +715,7 @@ export const MonthlyAttendanceModule: React.FC<MonthlyAttendanceModuleProps> = (
             </select>
           </div>
 
-          {/* Days In Month (Standard 30 Days) */}
+          {/* Days In Month (Auto-synced 30 / 31 Days) */}
           <div className="flex items-center gap-1.5 pl-2 border-l border-slate-800">
             <span className="text-slate-400 font-medium">Days in Period:</span>
             <select
@@ -716,8 +723,9 @@ export const MonthlyAttendanceModule: React.FC<MonthlyAttendanceModuleProps> = (
               onChange={(e) => setTotalDaysInMonth(Number(e.target.value))}
               className="bg-slate-800 border border-slate-700 text-emerald-400 font-mono font-bold rounded-lg px-2 py-1.5"
             >
-              <option value={30}>30 Days (Standard Commercial Month)</option>
+              <option value={30}>30 Days</option>
               <option value={31}>31 Days</option>
+              <option value={29}>29 Days</option>
               <option value={28}>28 Days</option>
             </select>
           </div>

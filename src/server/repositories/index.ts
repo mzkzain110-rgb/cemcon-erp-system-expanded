@@ -398,6 +398,94 @@ export class JobRepository extends BaseRepository {
     this.logAudit(context, 'CANCEL_JOB', 'Jobs', jobId, existing, updated);
     return updated;
   }
+
+  async updateJob(
+    jobId: string,
+    jobData: {
+      customerId?: string;
+      clientName?: string;
+      title?: string;
+      scopeDescription?: string;
+      location?: string;
+      deadline?: string;
+      priority?: string;
+      status?: string;
+      materials?: any[];
+      manpower?: any[];
+      equipment?: any[];
+      overheadsEstimate?: number;
+      totalEstimatedCost?: number;
+      preparedBy?: string;
+      approvedBy?: string;
+      receivedBy?: string;
+    },
+    context: SecurityContext
+  ) {
+    this.assertContext(context);
+    const existing = await this.getJob(jobId, context);
+    if (!existing) throw new Error('Job not found.');
+
+    const updates: Record<string, any> = {};
+    if (jobData.customerId !== undefined) updates.customer_id = jobData.customerId || null;
+    if (jobData.clientName !== undefined) updates.client_name = jobData.clientName;
+    if (jobData.title !== undefined) updates.title = jobData.title;
+    if (jobData.scopeDescription !== undefined) {
+      updates.scope_description = jobData.scopeDescription;
+      if (jobData.title === undefined) {
+        updates.title = jobData.scopeDescription.slice(0, 60) || existing.title;
+      }
+    }
+    if (jobData.location !== undefined) updates.location = jobData.location;
+    if (jobData.deadline !== undefined) {
+      updates.deadline = jobData.deadline || null;
+      updates.target_completion = jobData.deadline || null;
+    }
+    if (jobData.priority !== undefined) updates.priority = jobData.priority;
+    if (jobData.status !== undefined) updates.status = jobData.status;
+    if (jobData.materials !== undefined) updates.materials_json = JSON.stringify(jobData.materials);
+    if (jobData.manpower !== undefined) updates.manpower_json = JSON.stringify(jobData.manpower);
+    if (jobData.equipment !== undefined) updates.equipment_json = JSON.stringify(jobData.equipment);
+    if (jobData.overheadsEstimate !== undefined) updates.overheads_estimate = Number(jobData.overheadsEstimate) || 0;
+    if (jobData.preparedBy !== undefined) updates.prepared_by = jobData.preparedBy;
+    if (jobData.approvedBy !== undefined) updates.approved_by = jobData.approvedBy;
+    if (jobData.receivedBy !== undefined) updates.received_by = jobData.receivedBy;
+
+    // Recompute total_estimated_cost cleanly if any cost section changed or explicit total supplied
+    if (
+      jobData.totalEstimatedCost !== undefined ||
+      jobData.materials !== undefined ||
+      jobData.manpower !== undefined ||
+      jobData.equipment !== undefined ||
+      jobData.overheadsEstimate !== undefined
+    ) {
+      if (jobData.totalEstimatedCost !== undefined) {
+        updates.total_estimated_cost = Number(jobData.totalEstimatedCost) || 0;
+      } else {
+        const parseArr = (val: any) => {
+          if (Array.isArray(val)) return val;
+          if (typeof val === 'string') {
+            try { return JSON.parse(val); } catch { return []; }
+          }
+          return [];
+        };
+        const mats = jobData.materials ?? parseArr(existing.materials_json);
+        const mans = jobData.manpower ?? parseArr(existing.manpower_json);
+        const eqs = jobData.equipment ?? parseArr(existing.equipment_json);
+        const ovh = jobData.overheadsEstimate !== undefined ? Number(jobData.overheadsEstimate) || 0 : Number(existing.overheads_estimate || 0);
+        const matTotal = mats.reduce((s: number, m: any) => s + (Number(m.totalCost) || Number(m.qty || 0) * Number(m.rate || 0)), 0);
+        const manTotal = mans.reduce((s: number, p: any) => s + (Number(p.totalCost) || (Number(p.totalDays) || Number(p.nos || 1) * Number(p.noOfDays || 1)) * Number(p.ratePerDay || 0)), 0);
+        const eqTotal = eqs.reduce((s: number, e: any) => {
+          const d = typeof e.daysOrHrs === 'number' ? e.daysOrHrs : parseFloat(String(e.daysOrHrs || '1').replace(/[^0-9.]/g, '')) || 1;
+          return s + (Number(e.totalCost) || Number(e.quantity || 1) * d * Number(e.ratePerDay || 0));
+        }, 0);
+        updates.total_estimated_cost = matTotal + manTotal + eqTotal + ovh;
+      }
+    }
+
+    const updated = await this.storage.updateRow('Jobs', jobId, updates, context);
+    this.logAudit(context, 'UPDATE_JOB', 'Jobs', jobId, existing, updated);
+    return updated;
+  }
 }
 
 // 9. AccountingRepository — Double-entry balanced journals & General Ledger
@@ -2422,21 +2510,21 @@ export class JobEstimationRepository extends BaseRepository {
     const res = await this.storage.readTab('JobEstimations', { tenantId: context.tenantId });
     const all = res.data || [];
 
-    // Generate unique sequential estimation number: EST-YYYY-XXXX
+    // Generate unique sequential actual job costing number: COST-YYYY-XXXX
     const year = new Date().getFullYear();
     const count = all.length + 1;
-    const estNo = data.estimation_no || `EST-${year}-${(90 + count).toString().padStart(4, '0')}`;
+    const estNo = data.estimation_no || `COST-${year}-${(90 + count).toString().padStart(4, '0')}`;
 
-    // Calculate totals if not provided or to ensure arithmetic integrity
+    // Calculate actual totals from entered costs (never project/assume figures)
     const totalLabour = Number(data.total_labour_cost || 0);
     const totalMaterial = Number(data.total_material_cost || 0);
     const totalSubcontract = Number(data.total_subcontract_cost || 0);
     const totalMisc = Number(data.total_misc_cost || 0);
     const totalJobCost = totalLabour + totalMaterial + totalSubcontract + totalMisc;
 
-    const contractPrice = Number(data.contract_target_price || data.selling_price || totalJobCost * 1.25);
-    const markupMarginPercent = totalJobCost > 0 ? Number((((contractPrice - totalJobCost) / totalJobCost) * 100).toFixed(1)) : 25;
-    const grossProfit = contractPrice - totalJobCost;
+    const contractPrice = Number(data.contract_target_price ?? data.selling_price ?? 0);
+    const grossProfit = contractPrice > 0 ? contractPrice - totalJobCost : 0;
+    const markupMarginPercent = contractPrice > 0 ? Number(((grossProfit / contractPrice) * 100).toFixed(1)) : 0;
 
     const record = {
       estimation_id: crypto.randomUUID(),
@@ -2484,19 +2572,19 @@ export class JobEstimationRepository extends BaseRepository {
     this.assertContext(context);
     const existing = await this.storage.getRowById('JobEstimations', id, context);
     if (!existing) {
-      throw new Error(`Estimation not found: ${id}`);
+      throw new Error(`Job costing record not found: ${id}`);
     }
 
-    // Recalculate totals if cost breakdowns are modified
+    // Recalculate actual totals if cost breakdowns are modified
     const totalLabour = data.total_labour_cost !== undefined ? Number(data.total_labour_cost) : Number(existing.total_labour_cost || 0);
     const totalMaterial = data.total_material_cost !== undefined ? Number(data.total_material_cost) : Number(existing.total_material_cost || 0);
     const totalSubcontract = data.total_subcontract_cost !== undefined ? Number(data.total_subcontract_cost) : Number(existing.total_subcontract_cost || 0);
     const totalMisc = data.total_misc_cost !== undefined ? Number(data.total_misc_cost) : Number(existing.total_misc_cost || 0);
     const totalJobCost = totalLabour + totalMaterial + totalSubcontract + totalMisc;
 
-    const contractPrice = Number(data.contract_target_price || data.selling_price || existing.contract_target_price || totalJobCost * 1.25);
-    const markupMarginPercent = totalJobCost > 0 ? Number((((contractPrice - totalJobCost) / totalJobCost) * 100).toFixed(1)) : 25;
-    const grossProfit = contractPrice - totalJobCost;
+    const contractPrice = Number(data.contract_target_price ?? data.selling_price ?? existing.contract_target_price ?? existing.selling_price ?? 0);
+    const grossProfit = contractPrice > 0 ? contractPrice - totalJobCost : 0;
+    const markupMarginPercent = contractPrice > 0 ? Number(((grossProfit / contractPrice) * 100).toFixed(1)) : 0;
 
     const updatePayload = {
       ...data,
@@ -2521,7 +2609,7 @@ export class JobEstimationRepository extends BaseRepository {
     this.assertContext(context);
     const existing = await this.storage.getRowById('JobEstimations', id, context);
     if (!existing) {
-      throw new Error(`Estimation not found: ${id}`);
+      throw new Error(`Job costing record not found: ${id}`);
     }
     const success = await this.storage.deleteRow('JobEstimations', id, context);
     this.logAudit(context, 'DELETE', 'JobEstimations', id, existing, null);
@@ -2539,14 +2627,14 @@ export class JobEstimationRepository extends BaseRepository {
     const totalCount = estimations.length;
     const totalJobCost = estimations.reduce((acc: number, e: any) => acc + (Number(e.total_job_cost) || 0), 0);
     const totalSellingPrice = estimations.reduce((acc: number, e: any) => acc + (Number(e.selling_price || e.contract_target_price) || 0), 0);
-    const totalGrossProfit = estimations.reduce((acc: number, e: any) => acc + (Number(e.estimated_gross_profit) || 0), 0);
+    const totalGrossProfit = totalSellingPrice > 0 ? totalSellingPrice - totalJobCost : 0;
     const totalManhours = estimations.reduce((acc: number, e: any) => acc + (Number(e.total_manhours) || 0), 0);
     const totalLabourCost = estimations.reduce((acc: number, e: any) => acc + (Number(e.total_labour_cost) || 0), 0);
     const totalMaterialCost = estimations.reduce((acc: number, e: any) => acc + (Number(e.total_material_cost) || 0), 0);
     const totalSubcontractCost = estimations.reduce((acc: number, e: any) => acc + (Number(e.total_subcontract_cost) || 0), 0);
     const totalMiscCost = estimations.reduce((acc: number, e: any) => acc + (Number(e.total_misc_cost) || 0), 0);
 
-    const avgMarginPercent = totalJobCost > 0 ? Number(((totalGrossProfit / totalJobCost) * 100).toFixed(1)) : 0;
+    const avgMarginPercent = totalSellingPrice > 0 ? Number(((totalGrossProfit / totalSellingPrice) * 100).toFixed(1)) : 0;
 
     return {
       totalCount,
@@ -2749,7 +2837,7 @@ export class PayrollRepository extends BaseRepository {
       // Tally attendance
       let presentDays = 0;
       let vacationDays = 0;
-      let absentDays = 0;
+      let explicitAbsentDays = 0;
       let normalShiftHours = 0;
       let otHours = 0;
       let empTrade = emp.designation || '';
@@ -2768,26 +2856,38 @@ export class PayrollRepository extends BaseRepository {
           vacationDays += 1;
           normalShiftHours += Number(rec.shift_hours || 8);
         } else if (rawStatus === 'A' || rawStatus === 'ABSENT') {
-          absentDays += 1;
+          explicitAbsentDays += 1;
         }
       }
 
+      const [yrStr, moStr] = String(month).split('-');
+      const calendarDaysInMonth =
+        yrStr && moStr ? new Date(Number(yrStr), Number(moStr), 0).getDate() : monthDays;
+      const paidDaysCount = presentDays + vacationDays;
+      const absentDays =
+        explicitAbsentDays > 0
+          ? explicitAbsentDays
+          : records.length > 0 && paidDaysCount < calendarDaysInMonth
+          ? Math.max(0, monthDays - paidDaysCount)
+          : 0;
+
       const totalPaidHours = normalShiftHours + otHours;
 
-      // Salary structure configuration
+      // Salary structure configuration (with fallback to Employee master salary fields)
       const struct = structMap.get(emp.employee_id) || null;
       const salaryType: 'FIXED' | 'FIXED_PLUS_OT' | 'PER_DAY' | 'PER_HOUR' =
         (struct?.salary_type as any) ||
+        (emp.salary_type as any) ||
         (emp.designation?.toLowerCase().includes('welder') ||
          emp.designation?.toLowerCase().includes('fabricator')
           ? 'FIXED_PLUS_OT'
           : 'FIXED');
 
-      const baseRate = Number(struct?.base_rate || 0);
-      let overtimeRate = Number(struct?.overtime_rate || 0);
-      const housing = Number(struct?.housing_allowance || 0);
-      const transport = Number(struct?.transport_allowance || 0);
-      const otherAllow = Number(struct?.other_allowances || 0);
+      const baseRate = Number(struct?.base_rate ?? emp.base_salary ?? 0) || Number(emp.base_salary ?? 0);
+      let overtimeRate = Number(struct?.overtime_rate ?? emp.overtime_rate ?? 0) || Number(emp.overtime_rate ?? 0);
+      const housing = Number(struct?.housing_allowance ?? emp.housing_allowance ?? 0) || Number(emp.housing_allowance ?? 0);
+      const transport = Number(struct?.transport_allowance ?? emp.transport_allowance ?? 0) || Number(emp.transport_allowance ?? 0);
+      const otherAllow = Number(struct?.other_allowances ?? emp.other_allowances ?? 0) || Number(emp.other_allowances ?? 0);
       const allowancesTotal = housing + transport + otherAllow;
 
       let basicSalaryEarned = 0;
@@ -2799,15 +2899,13 @@ export class PayrollRepository extends BaseRepository {
       const otherDeductions = existingRecord ? Number(existingRecord.other_deductions || 0) : 0;
 
       if (salaryType === 'FIXED') {
-        // Fix Salary: e.g. supervisors, office staff
-        // Monthly base rate. Deduct for absent days based on 30 or 31 days. Overtime is 0.
+        // Fix Salary: Monthly base rate. Deduct for absent days based on 30 or 31 days. Overtime is 0.
         const dailyRate = monthDays > 0 ? baseRate / monthDays : 0;
         absenceDeduction = Math.round(absentDays * dailyRate * 100) / 100;
         basicSalaryEarned = Math.max(0, Math.round((baseRate - absenceDeduction) * 100) / 100);
         overtimePay = 0; // Fixed staff do not receive overtime pay
       } else if (salaryType === 'FIXED_PLUS_OT') {
-        // Fix + Overtime: e.g. Welder, fabricator
-        // Base monthly salary with absence deduction, plus overtime hours paid at OT hourly rate
+        // Fix + Overtime: Base monthly salary with absence deduction, plus overtime hours paid at OT hourly rate
         const dailyRate = monthDays > 0 ? baseRate / monthDays : 0;
         const hourlyBase = dailyRate / 8; // Normal shift is 8 hours
         if (overtimeRate <= 0) {
@@ -2819,16 +2917,14 @@ export class PayrollRepository extends BaseRepository {
         overtimePay = Math.round(otHours * overtimeRate * 100) / 100;
       } else if (salaryType === 'PER_DAY') {
         // Per Day Salary: daily rate workers
-        // Paid for days worked (P) and paid vacation (V)
         if (overtimeRate <= 0) {
           overtimeRate = Math.round((baseRate / 8) * 1.25 * 100) / 100;
         }
         basicSalaryEarned = Math.round((presentDays + vacationDays) * baseRate * 100) / 100;
         overtimePay = Math.round(otHours * overtimeRate * 100) / 100;
-        absenceDeduction = 0; // Not applicable since paid per day worked
+        absenceDeduction = 0;
       } else if (salaryType === 'PER_HOUR') {
         // Per Hour Salary: hourly rate workers
-        // Paid for normal shift hours + overtime hours
         if (overtimeRate <= 0) {
           overtimeRate = Math.round(baseRate * 1.25 * 100) / 100;
         }

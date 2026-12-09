@@ -758,35 +758,44 @@ export function exportJobOrderPdf(params: JobOrderPdfParams): string {
   curY += 6;
 
   let matSubtotal = 0;
-  const materialsList = params.materials && params.materials.length > 0 ? params.materials : [
-    { srNo: 1, description: 'Carbon Steel Plate ASTM A516 Gr 70 (12mm thk)', qty: 10, rate: 1250, totalCost: 12500 },
-    { srNo: 2, description: 'Seamless Pipe ASTM A106 Gr B 4" Sch 40', qty: 24, rate: 380, totalCost: 9120 },
-  ];
+  const materialsList = params.materials && params.materials.length > 0 ? params.materials : [];
 
-  materialsList.forEach((m, idx) => {
+  if (materialsList.length === 0) {
     checkPageBreak(7);
-    const lineCost = Number(m.totalCost) || (Number(m.qty || 0) * Number(m.rate || 0));
-    matSubtotal += lineCost;
-
-    if (idx % 2 === 0) {
-      doc.setFillColor(255, 255, 255);
-    } else {
-      doc.setFillColor(248, 250, 252);
-    }
+    doc.setFillColor(255, 255, 255);
     doc.setDrawColor(226, 232, 240);
     doc.rect(margin, curY, contentWidth, 6, 'FD');
-
-    doc.setFont('helvetica', 'normal');
+    doc.setFont('helvetica', 'italic');
     doc.setFontSize(7);
-    doc.setTextColor(15, 23, 42);
-    doc.text(String(m.srNo || idx + 1), margin + 3, curY + 4.2);
-    doc.text(String(m.description || 'General Material'), margin + colM1 + 2, curY + 4.2);
-    doc.text(String(m.qty || '1'), margin + colM1 + colM2 + 2, curY + 4.2);
-    doc.text(Number(m.rate || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colM1 + colM2 + colM3 + 2, curY + 4.2);
-    doc.setFont('helvetica', 'bold');
-    doc.text(lineCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colM1 + colM2 + colM3 + colM4 + 2, curY + 4.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text('No materials added yet.', margin + colM1 + 2, curY + 4.2);
     curY += 6;
-  });
+  } else {
+    materialsList.forEach((m, idx) => {
+      checkPageBreak(7);
+      const lineCost = Number(m.totalCost) || (Number(m.qty || 0) * Number(m.rate || 0));
+      matSubtotal += lineCost;
+
+      if (idx % 2 === 0) {
+        doc.setFillColor(255, 255, 255);
+      } else {
+        doc.setFillColor(248, 250, 252);
+      }
+      doc.setDrawColor(226, 232, 240);
+      doc.rect(margin, curY, contentWidth, 6, 'FD');
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
+      doc.setTextColor(15, 23, 42);
+      doc.text(String(m.srNo || idx + 1), margin + 3, curY + 4.2);
+      doc.text(String(m.description || 'General Material'), margin + colM1 + 2, curY + 4.2);
+      doc.text(String(m.qty || '1'), margin + colM1 + colM2 + 2, curY + 4.2);
+      doc.text(Number(m.rate || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colM1 + colM2 + colM3 + 2, curY + 4.2);
+      doc.setFont('helvetica', 'bold');
+      doc.text(lineCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colM1 + colM2 + colM3 + colM4 + 2, curY + 4.2);
+      curY += 6;
+    });
+  }
 
   // Materials Subtotal Row
   doc.setFillColor(248, 250, 252);
@@ -835,41 +844,50 @@ export function exportJobOrderPdf(params: JobOrderPdfParams): string {
   curY += 6;
 
   let manSubtotal = 0;
-  const manpowerList = params.manpower && params.manpower.length > 0 ? params.manpower : [
-    { srNo: 1, trade: 'Certified 6G TIG/MIG Welder', nos: 3, noOfDays: 14, totalDays: 42, ratePerDay: 280, totalCost: 11760 },
-    { srNo: 2, trade: 'Structural Steel Fabricator', nos: 2, noOfDays: 14, totalDays: 28, ratePerDay: 240, totalCost: 6720 },
-  ];
+  const manpowerList = params.manpower && params.manpower.length > 0 ? params.manpower : [];
 
-  manpowerList.forEach((p, idx) => {
+  if (manpowerList.length === 0) {
     checkPageBreak(7);
-    const nos = Number(p.nos || 1);
-    const days = Number(p.noOfDays || 1);
-    const totalDays = Number(p.totalDays) || (nos * days);
-    const rate = Number(p.ratePerDay || 0);
-    const lineCost = Number(p.totalCost) || (totalDays * rate);
-    manSubtotal += lineCost;
-
-    if (idx % 2 === 0) {
-      doc.setFillColor(255, 255, 255);
-    } else {
-      doc.setFillColor(248, 250, 252);
-    }
+    doc.setFillColor(255, 255, 255);
     doc.setDrawColor(226, 232, 240);
     doc.rect(margin, curY, contentWidth, 6, 'FD');
-
-    doc.setFont('helvetica', 'normal');
+    doc.setFont('helvetica', 'italic');
     doc.setFontSize(7);
-    doc.setTextColor(15, 23, 42);
-    doc.text(String(p.srNo || idx + 1), margin + 3, curY + 4.2);
-    doc.text(String(p.trade || 'Worker'), margin + colP1 + 2, curY + 4.2);
-    doc.text(String(nos), margin + colP1 + colP2 + 2, curY + 4.2);
-    doc.text(String(days), margin + colP1 + colP2 + colP3 + 2, curY + 4.2);
-    doc.text(String(totalDays), margin + colP1 + colP2 + colP3 + colP4 + 2, curY + 4.2);
-    doc.text(rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colP1 + colP2 + colP3 + colP4 + colP5 + 2, curY + 4.2);
-    doc.setFont('helvetica', 'bold');
-    doc.text(lineCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colP1 + colP2 + colP3 + colP4 + colP5 + colP6 + 2, curY + 4.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text('No manpower allocated yet.', margin + colP1 + 2, curY + 4.2);
     curY += 6;
-  });
+  } else {
+    manpowerList.forEach((p, idx) => {
+      checkPageBreak(7);
+      const nos = Number(p.nos || 1);
+      const days = Number(p.noOfDays || 1);
+      const totalDays = Number(p.totalDays) || (nos * days);
+      const rate = Number(p.ratePerDay || 0);
+      const lineCost = Number(p.totalCost) || (totalDays * rate);
+      manSubtotal += lineCost;
+
+      if (idx % 2 === 0) {
+        doc.setFillColor(255, 255, 255);
+      } else {
+        doc.setFillColor(248, 250, 252);
+      }
+      doc.setDrawColor(226, 232, 240);
+      doc.rect(margin, curY, contentWidth, 6, 'FD');
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
+      doc.setTextColor(15, 23, 42);
+      doc.text(String(p.srNo || idx + 1), margin + 3, curY + 4.2);
+      doc.text(String(p.trade || 'Worker'), margin + colP1 + 2, curY + 4.2);
+      doc.text(String(nos), margin + colP1 + colP2 + 2, curY + 4.2);
+      doc.text(String(days), margin + colP1 + colP2 + colP3 + 2, curY + 4.2);
+      doc.text(String(totalDays), margin + colP1 + colP2 + colP3 + colP4 + 2, curY + 4.2);
+      doc.text(rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colP1 + colP2 + colP3 + colP4 + colP5 + 2, curY + 4.2);
+      doc.setFont('helvetica', 'bold');
+      doc.text(lineCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colP1 + colP2 + colP3 + colP4 + colP5 + colP6 + 2, curY + 4.2);
+      curY += 6;
+    });
+  }
 
   // Manpower Subtotal
   doc.setFillColor(248, 250, 252);
@@ -918,40 +936,49 @@ export function exportJobOrderPdf(params: JobOrderPdfParams): string {
   curY += 6;
 
   let eqSubtotal = 0;
-  const equipmentList = params.equipment && params.equipment.length > 0 ? params.equipment : [
-    { srNo: 1, machineryType: 'Mobile Telescopic Crane', capacity: '50 Ton', quantity: 1, daysOrHrs: '5 Days', ratePerDay: 1800, totalCost: 9000 },
-    { srNo: 2, machineryType: 'Diesel Welding Generator 500A', capacity: '500 Amp', quantity: 2, daysOrHrs: '14 Days', ratePerDay: 220, totalCost: 6160 },
-  ];
+  const equipmentList = params.equipment && params.equipment.length > 0 ? params.equipment : [];
 
-  equipmentList.forEach((e, idx) => {
+  if (equipmentList.length === 0) {
     checkPageBreak(7);
-    const qty = Number(e.quantity || 1);
-    const days = typeof e.daysOrHrs === 'number' ? e.daysOrHrs : parseFloat(String(e.daysOrHrs).replace(/[^0-9.]/g, '')) || 1;
-    const rate = Number(e.ratePerDay || 0);
-    const lineCost = Number(e.totalCost) || (qty * days * rate);
-    eqSubtotal += lineCost;
-
-    if (idx % 2 === 0) {
-      doc.setFillColor(255, 255, 255);
-    } else {
-      doc.setFillColor(248, 250, 252);
-    }
+    doc.setFillColor(255, 255, 255);
     doc.setDrawColor(226, 232, 240);
     doc.rect(margin, curY, contentWidth, 6, 'FD');
-
-    doc.setFont('helvetica', 'normal');
+    doc.setFont('helvetica', 'italic');
     doc.setFontSize(7);
-    doc.setTextColor(15, 23, 42);
-    doc.text(String(e.srNo || idx + 1), margin + 3, curY + 4.2);
-    doc.text(String(e.machineryType || 'Equipment'), margin + colE1 + 2, curY + 4.2);
-    doc.text(String(e.capacity || 'Standard'), margin + colE1 + colE2 + 2, curY + 4.2);
-    doc.text(String(qty), margin + colE1 + colE2 + colE3 + 2, curY + 4.2);
-    doc.text(String(e.daysOrHrs || '1'), margin + colE1 + colE2 + colE3 + colE4 + 2, curY + 4.2);
-    doc.text(rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colE1 + colE2 + colE3 + colE4 + colE5 + 2, curY + 4.2);
-    doc.setFont('helvetica', 'bold');
-    doc.text(lineCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colE1 + colE2 + colE3 + colE4 + colE5 + colE6 + 2, curY + 4.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text('No equipment allocated yet.', margin + colE1 + 2, curY + 4.2);
     curY += 6;
-  });
+  } else {
+    equipmentList.forEach((e, idx) => {
+      checkPageBreak(7);
+      const qty = Number(e.quantity || 1);
+      const days = typeof e.daysOrHrs === 'number' ? e.daysOrHrs : parseFloat(String(e.daysOrHrs).replace(/[^0-9.]/g, '')) || 1;
+      const rate = Number(e.ratePerDay || 0);
+      const lineCost = Number(e.totalCost) || (qty * days * rate);
+      eqSubtotal += lineCost;
+
+      if (idx % 2 === 0) {
+        doc.setFillColor(255, 255, 255);
+      } else {
+        doc.setFillColor(248, 250, 252);
+      }
+      doc.setDrawColor(226, 232, 240);
+      doc.rect(margin, curY, contentWidth, 6, 'FD');
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
+      doc.setTextColor(15, 23, 42);
+      doc.text(String(e.srNo || idx + 1), margin + 3, curY + 4.2);
+      doc.text(String(e.machineryType || 'Equipment'), margin + colE1 + 2, curY + 4.2);
+      doc.text(String(e.capacity || 'Standard'), margin + colE1 + colE2 + 2, curY + 4.2);
+      doc.text(String(qty), margin + colE1 + colE2 + colE3 + 2, curY + 4.2);
+      doc.text(String(e.daysOrHrs || '1'), margin + colE1 + colE2 + colE3 + colE4 + 2, curY + 4.2);
+      doc.text(rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colE1 + colE2 + colE3 + colE4 + colE5 + 2, curY + 4.2);
+      doc.setFont('helvetica', 'bold');
+      doc.text(lineCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), margin + colE1 + colE2 + colE3 + colE4 + colE5 + colE6 + 2, curY + 4.2);
+      curY += 6;
+    });
+  }
 
   // Equipment Subtotal
   doc.setFillColor(248, 250, 252);
@@ -967,8 +994,11 @@ export function exportJobOrderPdf(params: JobOrderPdfParams): string {
 
   // 8. Section 5: Overheads Estimate & Total Project Cost
   checkPageBreak(25);
-  const overheadsVal = Number(params.overheadsEstimate) || 4500;
-  const projectTotalVal = Number(params.totalEstimatedCost) || (matSubtotal + manSubtotal + eqSubtotal + overheadsVal);
+  const overheadsVal = Number(params.overheadsEstimate) || 0;
+  const projectTotalVal =
+    params.totalEstimatedCost !== undefined && Number(params.totalEstimatedCost) > 0
+      ? Number(params.totalEstimatedCost)
+      : (matSubtotal + manSubtotal + eqSubtotal + overheadsVal);
 
   doc.setFillColor(250, 250, 250);
   doc.setDrawColor(203, 213, 225);

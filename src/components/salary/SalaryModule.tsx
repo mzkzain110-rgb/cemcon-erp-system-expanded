@@ -108,7 +108,18 @@ export const SalaryModule: React.FC<SalaryModuleProps> = ({
   const today = new Date();
   const currentMonthStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
-  const [monthBasis, setMonthBasis] = useState<30 | 31>(30); // 30 days or 31 days selector
+  const [monthBasis, setMonthBasis] = useState<30 | 31>(() => {
+    const days = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+    return days === 31 ? 31 : 30;
+  });
+
+  useEffect(() => {
+    const parts = selectedMonth.split('-').map(Number);
+    if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+      const days = new Date(parts[0], parts[1], 0).getDate();
+      setMonthBasis(days === 31 ? 31 : 30);
+    }
+  }, [selectedMonth]);
 
   // Data States
   const [payrollRecords, setPayrollRecords] = useState<MonthlyPayrollItem[]>([]);
@@ -342,15 +353,15 @@ export const SalaryModule: React.FC<SalaryModuleProps> = ({
       setFormNotes(existing.notes || '');
     } else {
       setEditingStructure(null);
-      // Auto-detect recommended structure from designation
       const des = (emp?.designation || '').toLowerCase();
       const isTradeWorker = des.includes('welder') || des.includes('fabricator') || des.includes('fitter') || des.includes('mechanic');
-      setFormSalaryType(isTradeWorker ? 'FIXED_PLUS_OT' : 'FIXED');
-      setFormBaseRate(isTradeWorker ? '2500' : '6500');
-      setFormOtRate(isTradeWorker ? '13' : '0');
-      setFormHousing('0');
-      setFormTransport('0');
-      setFormOtherAllow('0');
+      const empBase = Number(emp?.base_salary || 0);
+      setFormSalaryType((emp?.salary_type as any) || (isTradeWorker ? 'FIXED_PLUS_OT' : 'FIXED'));
+      setFormBaseRate(empBase > 0 ? String(empBase) : isTradeWorker ? '2500' : '3000');
+      setFormOtRate(emp?.overtime_rate !== undefined && Number(emp.overtime_rate) > 0 ? String(emp.overtime_rate) : isTradeWorker ? '13' : '0');
+      setFormHousing(String(emp?.housing_allowance || 0));
+      setFormTransport(String(emp?.transport_allowance || 0));
+      setFormOtherAllow(String(emp?.other_allowances || 0));
       setFormPayMethod('BANK_WPS');
       setFormBankName('Emirates NBD');
       setFormIban('AE');
@@ -1107,10 +1118,13 @@ export const SalaryModule: React.FC<SalaryModuleProps> = ({
                 <tbody className="divide-y divide-slate-800/60 font-mono text-slate-300">
                   {employees.map((emp) => {
                     const struct = salaryStructures.find((s) => s.employee_id === emp.employee_id);
-                    const salaryType = struct?.salary_type || 'FIXED';
-                    const baseRate = struct?.base_rate || 0;
-                    const otRate = struct?.overtime_rate || 0;
-                    const allow = (struct?.housing_allowance || 0) + (struct?.transport_allowance || 0) + (struct?.other_allowances || 0);
+                    const salaryType = struct?.salary_type || emp.salary_type || 'FIXED';
+                    const baseRate = Number(struct?.base_rate || 0) > 0 ? Number(struct?.base_rate) : Number(emp.base_salary || 0);
+                    const otRate = Number(struct?.overtime_rate || 0) > 0 ? Number(struct?.overtime_rate) : Number(emp.overtime_rate || 0);
+                    const allow =
+                      (struct
+                        ? Number(struct.housing_allowance || 0) + Number(struct.transport_allowance || 0) + Number(struct.other_allowances || 0)
+                        : Number(emp.housing_allowance || 0) + Number(emp.transport_allowance || 0) + Number(emp.other_allowances || 0));
 
                     return (
                       <tr key={emp.employee_id} className="hover:bg-slate-800/40 transition-colors font-sans">

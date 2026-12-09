@@ -143,6 +143,13 @@ var ERP_TAB_SCHEMAS = {
       { name: "passport_place_of_issue", type: "string", required: false },
       { name: "nationality", type: "string", required: false },
       { name: "profile_photo", type: "string", required: false },
+      { name: "salary_type", type: "string", required: false, allowedValues: ["FIXED", "FIXED_PLUS_OT", "PER_DAY", "PER_HOUR"] },
+      { name: "base_salary", type: "decimal", required: false },
+      { name: "overtime_rate", type: "decimal", required: false },
+      { name: "housing_allowance", type: "decimal", required: false },
+      { name: "transport_allowance", type: "decimal", required: false },
+      { name: "other_allowances", type: "decimal", required: false },
+      { name: "currency", type: "string", required: false },
       { name: "created_at", type: "date-iso", required: true }
     ]
   },
@@ -638,7 +645,7 @@ var ERP_TAB_SCHEMAS = {
       { name: "total_misc_cost", type: "decimal", required: true },
       { name: "misc_breakdown_json", type: "string", required: true },
       // Signatures & metadata
-      { name: "prepared_by", type: "string", required: true },
+      { name: "prepared_by", type: "string", required: false },
       { name: "reviewed_by", type: "string", required: false },
       { name: "approved_by", type: "string", required: false },
       { name: "notes", type: "string", required: false },
@@ -2058,6 +2065,12 @@ var GoogleSheetsStorageAdapter = class {
         const headers = schema.columns.map((c) => c.name);
         if (remoteValues.length >= 1) {
           const remoteHeaders = (remoteValues[0] || []).map((h) => String(h || "").trim());
+          const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
+          const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
+          const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
+          if (missingCols.length > 0) {
+            await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
+          }
           const records = [];
           for (let r = 1; r < remoteValues.length; r++) {
             const rowVals = remoteValues[r];
@@ -2075,7 +2088,7 @@ var GoogleSheetsStorageAdapter = class {
             }
             records.push(this.coerceRowBySchema(tabName, rec));
           }
-          this.sheets.set(tabName, { headers, rows: records });
+          this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
           this.tabLastSyncedAt.set(tabName, Date.now());
         }
       } catch (err) {
@@ -2338,6 +2351,12 @@ var GoogleSheetsStorageAdapter = class {
             const schema2 = this.getSchema(tabName);
             const headers = schema2.columns.map((c) => c.name);
             const remoteHeaders = (remoteValues[0] || []).map((h) => String(h || "").trim());
+            const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
+            const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
+            const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
+            if (missingCols.length > 0) {
+              await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
+            }
             const records = [];
             for (let r = 1; r < remoteValues.length; r++) {
               const rowVals = remoteValues[r];
@@ -2353,7 +2372,7 @@ var GoogleSheetsStorageAdapter = class {
               }
               records.push(this.coerceRowBySchema(tabName, rec));
             }
-            this.sheets.set(tabName, { headers, rows: records });
+            this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
           }
         }
       }
@@ -2402,6 +2421,12 @@ var GoogleSheetsStorageAdapter = class {
             const schema2 = this.getSchema(tabName);
             const headers = schema2.columns.map((c) => c.name);
             const remoteHeaders = (remoteValues[0] || []).map((h) => String(h || "").trim());
+            const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
+            const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
+            const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
+            if (missingCols.length > 0) {
+              await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
+            }
             const records = [];
             for (let r = 1; r < remoteValues.length; r++) {
               const rowVals = remoteValues[r];
@@ -2417,7 +2442,7 @@ var GoogleSheetsStorageAdapter = class {
               }
               records.push(this.coerceRowBySchema(tabName, rec));
             }
-            this.sheets.set(tabName, { headers, rows: records });
+            this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
           }
         }
       }
@@ -3418,6 +3443,66 @@ var JobRepository = class extends BaseRepository {
       context
     );
     this.logAudit(context, "CANCEL_JOB", "Jobs", jobId, existing, updated);
+    return updated;
+  }
+  async updateJob(jobId, jobData, context) {
+    this.assertContext(context);
+    const existing = await this.getJob(jobId, context);
+    if (!existing) throw new Error("Job not found.");
+    const updates = {};
+    if (jobData.customerId !== void 0) updates.customer_id = jobData.customerId || null;
+    if (jobData.clientName !== void 0) updates.client_name = jobData.clientName;
+    if (jobData.title !== void 0) updates.title = jobData.title;
+    if (jobData.scopeDescription !== void 0) {
+      updates.scope_description = jobData.scopeDescription;
+      if (jobData.title === void 0) {
+        updates.title = jobData.scopeDescription.slice(0, 60) || existing.title;
+      }
+    }
+    if (jobData.location !== void 0) updates.location = jobData.location;
+    if (jobData.deadline !== void 0) {
+      updates.deadline = jobData.deadline || null;
+      updates.target_completion = jobData.deadline || null;
+    }
+    if (jobData.priority !== void 0) updates.priority = jobData.priority;
+    if (jobData.status !== void 0) updates.status = jobData.status;
+    if (jobData.materials !== void 0) updates.materials_json = JSON.stringify(jobData.materials);
+    if (jobData.manpower !== void 0) updates.manpower_json = JSON.stringify(jobData.manpower);
+    if (jobData.equipment !== void 0) updates.equipment_json = JSON.stringify(jobData.equipment);
+    if (jobData.overheadsEstimate !== void 0) updates.overheads_estimate = Number(jobData.overheadsEstimate) || 0;
+    if (jobData.preparedBy !== void 0) updates.prepared_by = jobData.preparedBy;
+    if (jobData.approvedBy !== void 0) updates.approved_by = jobData.approvedBy;
+    if (jobData.receivedBy !== void 0) updates.received_by = jobData.receivedBy;
+    if (jobData.totalEstimatedCost !== void 0 || jobData.materials !== void 0 || jobData.manpower !== void 0 || jobData.equipment !== void 0 || jobData.overheadsEstimate !== void 0) {
+      if (jobData.totalEstimatedCost !== void 0) {
+        updates.total_estimated_cost = Number(jobData.totalEstimatedCost) || 0;
+      } else {
+        const parseArr = (val) => {
+          if (Array.isArray(val)) return val;
+          if (typeof val === "string") {
+            try {
+              return JSON.parse(val);
+            } catch {
+              return [];
+            }
+          }
+          return [];
+        };
+        const mats = jobData.materials ?? parseArr(existing.materials_json);
+        const mans = jobData.manpower ?? parseArr(existing.manpower_json);
+        const eqs = jobData.equipment ?? parseArr(existing.equipment_json);
+        const ovh = jobData.overheadsEstimate !== void 0 ? Number(jobData.overheadsEstimate) || 0 : Number(existing.overheads_estimate || 0);
+        const matTotal = mats.reduce((s, m) => s + (Number(m.totalCost) || Number(m.qty || 0) * Number(m.rate || 0)), 0);
+        const manTotal = mans.reduce((s, p) => s + (Number(p.totalCost) || (Number(p.totalDays) || Number(p.nos || 1) * Number(p.noOfDays || 1)) * Number(p.ratePerDay || 0)), 0);
+        const eqTotal = eqs.reduce((s, e) => {
+          const d = typeof e.daysOrHrs === "number" ? e.daysOrHrs : parseFloat(String(e.daysOrHrs || "1").replace(/[^0-9.]/g, "")) || 1;
+          return s + (Number(e.totalCost) || Number(e.quantity || 1) * d * Number(e.ratePerDay || 0));
+        }, 0);
+        updates.total_estimated_cost = matTotal + manTotal + eqTotal + ovh;
+      }
+    }
+    const updated = await this.storage.updateRow("Jobs", jobId, updates, context);
+    this.logAudit(context, "UPDATE_JOB", "Jobs", jobId, existing, updated);
     return updated;
   }
 };
@@ -5123,15 +5208,15 @@ var JobEstimationRepository = class extends BaseRepository {
     const all = res.data || [];
     const year = (/* @__PURE__ */ new Date()).getFullYear();
     const count = all.length + 1;
-    const estNo = data.estimation_no || `EST-${year}-${(90 + count).toString().padStart(4, "0")}`;
+    const estNo = data.estimation_no || `COST-${year}-${(90 + count).toString().padStart(4, "0")}`;
     const totalLabour = Number(data.total_labour_cost || 0);
     const totalMaterial = Number(data.total_material_cost || 0);
     const totalSubcontract = Number(data.total_subcontract_cost || 0);
     const totalMisc = Number(data.total_misc_cost || 0);
     const totalJobCost = totalLabour + totalMaterial + totalSubcontract + totalMisc;
-    const contractPrice = Number(data.contract_target_price || data.selling_price || totalJobCost * 1.25);
-    const markupMarginPercent = totalJobCost > 0 ? Number(((contractPrice - totalJobCost) / totalJobCost * 100).toFixed(1)) : 25;
-    const grossProfit = contractPrice - totalJobCost;
+    const contractPrice = Number(data.contract_target_price ?? data.selling_price ?? 0);
+    const grossProfit = contractPrice > 0 ? contractPrice - totalJobCost : 0;
+    const markupMarginPercent = contractPrice > 0 ? Number((grossProfit / contractPrice * 100).toFixed(1)) : 0;
     const record = {
       estimation_id: crypto3.randomUUID(),
       tenant_id: context.tenantId,
@@ -5176,16 +5261,16 @@ var JobEstimationRepository = class extends BaseRepository {
     this.assertContext(context);
     const existing = await this.storage.getRowById("JobEstimations", id, context);
     if (!existing) {
-      throw new Error(`Estimation not found: ${id}`);
+      throw new Error(`Job costing record not found: ${id}`);
     }
     const totalLabour = data.total_labour_cost !== void 0 ? Number(data.total_labour_cost) : Number(existing.total_labour_cost || 0);
     const totalMaterial = data.total_material_cost !== void 0 ? Number(data.total_material_cost) : Number(existing.total_material_cost || 0);
     const totalSubcontract = data.total_subcontract_cost !== void 0 ? Number(data.total_subcontract_cost) : Number(existing.total_subcontract_cost || 0);
     const totalMisc = data.total_misc_cost !== void 0 ? Number(data.total_misc_cost) : Number(existing.total_misc_cost || 0);
     const totalJobCost = totalLabour + totalMaterial + totalSubcontract + totalMisc;
-    const contractPrice = Number(data.contract_target_price || data.selling_price || existing.contract_target_price || totalJobCost * 1.25);
-    const markupMarginPercent = totalJobCost > 0 ? Number(((contractPrice - totalJobCost) / totalJobCost * 100).toFixed(1)) : 25;
-    const grossProfit = contractPrice - totalJobCost;
+    const contractPrice = Number(data.contract_target_price ?? data.selling_price ?? existing.contract_target_price ?? existing.selling_price ?? 0);
+    const grossProfit = contractPrice > 0 ? contractPrice - totalJobCost : 0;
+    const markupMarginPercent = contractPrice > 0 ? Number((grossProfit / contractPrice * 100).toFixed(1)) : 0;
     const updatePayload = {
       ...data,
       total_labour_cost: totalLabour,
@@ -5207,7 +5292,7 @@ var JobEstimationRepository = class extends BaseRepository {
     this.assertContext(context);
     const existing = await this.storage.getRowById("JobEstimations", id, context);
     if (!existing) {
-      throw new Error(`Estimation not found: ${id}`);
+      throw new Error(`Job costing record not found: ${id}`);
     }
     const success = await this.storage.deleteRow("JobEstimations", id, context);
     this.logAudit(context, "DELETE", "JobEstimations", id, existing, null);
@@ -5223,13 +5308,13 @@ var JobEstimationRepository = class extends BaseRepository {
     const totalCount = estimations.length;
     const totalJobCost = estimations.reduce((acc, e) => acc + (Number(e.total_job_cost) || 0), 0);
     const totalSellingPrice = estimations.reduce((acc, e) => acc + (Number(e.selling_price || e.contract_target_price) || 0), 0);
-    const totalGrossProfit = estimations.reduce((acc, e) => acc + (Number(e.estimated_gross_profit) || 0), 0);
+    const totalGrossProfit = totalSellingPrice > 0 ? totalSellingPrice - totalJobCost : 0;
     const totalManhours = estimations.reduce((acc, e) => acc + (Number(e.total_manhours) || 0), 0);
     const totalLabourCost = estimations.reduce((acc, e) => acc + (Number(e.total_labour_cost) || 0), 0);
     const totalMaterialCost = estimations.reduce((acc, e) => acc + (Number(e.total_material_cost) || 0), 0);
     const totalSubcontractCost = estimations.reduce((acc, e) => acc + (Number(e.total_subcontract_cost) || 0), 0);
     const totalMiscCost = estimations.reduce((acc, e) => acc + (Number(e.total_misc_cost) || 0), 0);
-    const avgMarginPercent = totalJobCost > 0 ? Number((totalGrossProfit / totalJobCost * 100).toFixed(1)) : 0;
+    const avgMarginPercent = totalSellingPrice > 0 ? Number((totalGrossProfit / totalSellingPrice * 100).toFixed(1)) : 0;
     return {
       totalCount,
       totalJobCost,
@@ -5402,7 +5487,7 @@ var PayrollRepository = class extends BaseRepository {
       }
       let presentDays = 0;
       let vacationDays = 0;
-      let absentDays = 0;
+      let explicitAbsentDays = 0;
       let normalShiftHours = 0;
       let otHours = 0;
       let empTrade = emp.designation || "";
@@ -5418,17 +5503,21 @@ var PayrollRepository = class extends BaseRepository {
           vacationDays += 1;
           normalShiftHours += Number(rec.shift_hours || 8);
         } else if (rawStatus === "A" || rawStatus === "ABSENT") {
-          absentDays += 1;
+          explicitAbsentDays += 1;
         }
       }
+      const [yrStr, moStr] = String(month).split("-");
+      const calendarDaysInMonth = yrStr && moStr ? new Date(Number(yrStr), Number(moStr), 0).getDate() : monthDays;
+      const paidDaysCount = presentDays + vacationDays;
+      const absentDays = explicitAbsentDays > 0 ? explicitAbsentDays : records.length > 0 && paidDaysCount < calendarDaysInMonth ? Math.max(0, monthDays - paidDaysCount) : 0;
       const totalPaidHours = normalShiftHours + otHours;
       const struct = structMap.get(emp.employee_id) || null;
-      const salaryType = struct?.salary_type || (emp.designation?.toLowerCase().includes("welder") || emp.designation?.toLowerCase().includes("fabricator") ? "FIXED_PLUS_OT" : "FIXED");
-      const baseRate = Number(struct?.base_rate || 0);
-      let overtimeRate = Number(struct?.overtime_rate || 0);
-      const housing = Number(struct?.housing_allowance || 0);
-      const transport = Number(struct?.transport_allowance || 0);
-      const otherAllow = Number(struct?.other_allowances || 0);
+      const salaryType = struct?.salary_type || emp.salary_type || (emp.designation?.toLowerCase().includes("welder") || emp.designation?.toLowerCase().includes("fabricator") ? "FIXED_PLUS_OT" : "FIXED");
+      const baseRate = Number(struct?.base_rate ?? emp.base_salary ?? 0) || Number(emp.base_salary ?? 0);
+      let overtimeRate = Number(struct?.overtime_rate ?? emp.overtime_rate ?? 0) || Number(emp.overtime_rate ?? 0);
+      const housing = Number(struct?.housing_allowance ?? emp.housing_allowance ?? 0) || Number(emp.housing_allowance ?? 0);
+      const transport = Number(struct?.transport_allowance ?? emp.transport_allowance ?? 0) || Number(emp.transport_allowance ?? 0);
+      const otherAllow = Number(struct?.other_allowances ?? emp.other_allowances ?? 0) || Number(emp.other_allowances ?? 0);
       const allowancesTotal = housing + transport + otherAllow;
       let basicSalaryEarned = 0;
       let overtimePay = 0;
@@ -6016,6 +6105,30 @@ app.get("/api/employees", async (req, res) => {
   try {
     const context = getSecurityContext(req);
     const result = await employeeRepo.listEmployees({}, context);
+    try {
+      const structs = await payrollRepo.listSalaryStructures(context);
+      const structByEmpId = /* @__PURE__ */ new Map();
+      for (const s of structs?.data || []) {
+        if (s.employee_id) structByEmpId.set(s.employee_id, s);
+      }
+      result.data = (result.data || []).map((emp) => {
+        const st = structByEmpId.get(emp.employee_id);
+        const rawBase = Number(emp.base_salary || 0);
+        const structBase = Number(st?.base_rate || 0);
+        return {
+          ...emp,
+          salary_type: emp.salary_type || st?.salary_type || "FIXED",
+          base_salary: rawBase > 0 ? rawBase : structBase,
+          overtime_rate: Number(emp.overtime_rate || st?.overtime_rate || 0),
+          housing_allowance: Number(emp.housing_allowance || st?.housing_allowance || 0),
+          transport_allowance: Number(emp.transport_allowance || st?.transport_allowance || 0),
+          other_allowances: Number(emp.other_allowances || st?.other_allowances || 0),
+          currency: emp.currency || st?.currency || "AED"
+        };
+      });
+    } catch (structErr) {
+      console.warn("Could not merge SalaryStructures into employee list:", structErr);
+    }
     res.json(result);
   } catch (err) {
     res.status(403).json({ error: err.message });
@@ -6040,11 +6153,23 @@ app.post("/api/employees", async (req, res) => {
       passport_country,
       passport_place_of_issue,
       nationality,
-      profile_photo
+      profile_photo,
+      salary_type = "FIXED",
+      base_salary = 0,
+      overtime_rate = 0,
+      housing_allowance = 0,
+      transport_allowance = 0,
+      other_allowances = 0,
+      currency = "AED"
     } = req.body;
     if (!employee_no || !full_name || !designation || !department_id || !email) {
       return res.status(400).json({ error: "Missing required employee fields: employee_no, full_name, designation, department_id, email." });
     }
+    const numericBaseSalary = Number(base_salary || 0);
+    const numericOtRate = Number(overtime_rate || 0);
+    const numericHousing = Number(housing_allowance || 0);
+    const numericTransport = Number(transport_allowance || 0);
+    const numericOtherAllow = Number(other_allowances || 0);
     const created = await employeeRepo.createEmployee(
       {
         employee_no,
@@ -6063,11 +6188,41 @@ app.post("/api/employees", async (req, res) => {
         passport_place_of_issue: passport_place_of_issue || "",
         nationality: nationality || passport_country || "",
         profile_photo: profile_photo || "",
+        salary_type,
+        base_salary: numericBaseSalary,
+        overtime_rate: numericOtRate,
+        housing_allowance: numericHousing,
+        transport_allowance: numericTransport,
+        other_allowances: numericOtherAllow,
+        currency,
         tenant_id: context.tenantId,
         company_id: context.companyId
       },
       context
     );
+    if (numericBaseSalary > 0 || numericHousing > 0 || numericTransport > 0 || numericOtherAllow > 0 || numericOtRate > 0 || req.body.salary_type !== void 0) {
+      try {
+        await payrollRepo.upsertSalaryStructure(
+          {
+            employee_id: created.employee_id,
+            employee_no: created.employee_no,
+            employee_name: created.full_name,
+            designation: created.designation,
+            salary_type,
+            base_rate: numericBaseSalary,
+            overtime_rate: numericOtRate,
+            housing_allowance: numericHousing,
+            transport_allowance: numericTransport,
+            other_allowances: numericOtherAllow,
+            currency,
+            status: status === "INACTIVE" || status === "TERMINATED" ? "INACTIVE" : "ACTIVE"
+          },
+          context
+        );
+      } catch (salErr) {
+        console.warn("Could not sync employee SalaryStructure on create:", salErr);
+      }
+    }
     if (passport_no && passport_expiry_date) {
       try {
         await hrRepo.createEmployeeDocument(
@@ -6093,7 +6248,7 @@ app.post("/api/employees", async (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
-app.patch("/api/employees/:id", async (req, res) => {
+var handleUpdateEmployee = async (req, res) => {
   try {
     const context = getSecurityContext(req);
     const updates = { ...req.body };
@@ -6104,7 +6259,43 @@ app.patch("/api/employees/:id", async (req, res) => {
     } else if (updates.status === "ACTIVE") {
       updates.cancellation_date = null;
     }
+    if (updates.base_salary !== void 0) updates.base_salary = Number(updates.base_salary || 0);
+    if (updates.overtime_rate !== void 0) updates.overtime_rate = Number(updates.overtime_rate || 0);
+    if (updates.housing_allowance !== void 0) updates.housing_allowance = Number(updates.housing_allowance || 0);
+    if (updates.transport_allowance !== void 0) updates.transport_allowance = Number(updates.transport_allowance || 0);
+    if (updates.other_allowances !== void 0) updates.other_allowances = Number(updates.other_allowances || 0);
     const updated = await employeeRepo.updateEmployee(req.params.id, updates, context);
+    const hasSalaryUpdate = updates.salary_type !== void 0 || updates.base_salary !== void 0 || updates.overtime_rate !== void 0 || updates.housing_allowance !== void 0 || updates.transport_allowance !== void 0 || updates.other_allowances !== void 0;
+    if (hasSalaryUpdate || updates.full_name !== void 0 || updates.designation !== void 0 || updates.employee_no !== void 0) {
+      try {
+        const existingStructs = await payrollRepo.listSalaryStructures(context);
+        const existingStruct = existingStructs.data?.find((s) => s.employee_id === req.params.id);
+        if (hasSalaryUpdate || existingStruct) {
+          await payrollRepo.upsertSalaryStructure(
+            {
+              employee_id: req.params.id,
+              employee_no: updated.employee_no,
+              employee_name: updated.full_name,
+              designation: updated.designation,
+              salary_type: updates.salary_type ?? updated.salary_type ?? existingStruct?.salary_type ?? "FIXED",
+              base_rate: updates.base_salary ?? updated.base_salary ?? existingStruct?.base_rate ?? 0,
+              overtime_rate: updates.overtime_rate ?? updated.overtime_rate ?? existingStruct?.overtime_rate ?? 0,
+              housing_allowance: updates.housing_allowance ?? updated.housing_allowance ?? existingStruct?.housing_allowance ?? 0,
+              transport_allowance: updates.transport_allowance ?? updated.transport_allowance ?? existingStruct?.transport_allowance ?? 0,
+              other_allowances: updates.other_allowances ?? updated.other_allowances ?? existingStruct?.other_allowances ?? 0,
+              currency: updates.currency ?? updated.currency ?? existingStruct?.currency ?? "AED",
+              payment_method: existingStruct?.payment_method ?? "BANK_WPS",
+              bank_name: existingStruct?.bank_name ?? "Emirates NBD",
+              iban: existingStruct?.iban ?? "",
+              status: updated.status === "INACTIVE" || updated.status === "TERMINATED" ? "INACTIVE" : "ACTIVE"
+            },
+            context
+          );
+        }
+      } catch (salErr) {
+        console.warn("Could not sync SalaryStructure on employee update:", salErr);
+      }
+    }
     if (updates.passport_no && updates.passport_expiry_date) {
       try {
         const existingDocs = await hrRepo.listEmployeeDocuments(context, {
@@ -6145,7 +6336,9 @@ app.patch("/api/employees/:id", async (req, res) => {
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
-});
+};
+app.patch("/api/employees/:id", handleUpdateEmployee);
+app.put("/api/employees/:id", handleUpdateEmployee);
 app.delete("/api/employees/:id", async (req, res) => {
   try {
     const context = getSecurityContext(req);
@@ -6719,8 +6912,8 @@ app.post("/api/jobs", async (req, res) => {
       approvedBy,
       receivedBy
     } = req.body;
-    const resolvedTitle = title || scopeDescription?.slice(0, 50) || "Fabrication Job Order";
-    const resolvedScope = scopeDescription || title || "General works and fabrication execution";
+    const resolvedTitle = title || scopeDescription?.slice(0, 50) || "Job Order";
+    const resolvedScope = scopeDescription || title || "";
     const job = await jobRepo.createJob(
       {
         customerId: customerId || "cust-001",
@@ -6732,11 +6925,11 @@ app.post("/api/jobs", async (req, res) => {
         location,
         deadline,
         priority: priority || "Normal",
-        materials,
-        manpower,
-        equipment,
-        overheadsEstimate,
-        totalEstimatedCost,
+        materials: Array.isArray(materials) ? materials : [],
+        manpower: Array.isArray(manpower) ? manpower : [],
+        equipment: Array.isArray(equipment) ? equipment : [],
+        overheadsEstimate: overheadsEstimate !== void 0 ? Number(overheadsEstimate) : 0,
+        totalEstimatedCost: totalEstimatedCost !== void 0 ? Number(totalEstimatedCost) : void 0,
         preparedBy,
         approvedBy,
         receivedBy
@@ -6748,6 +6941,17 @@ app.post("/api/jobs", async (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
+var handleUpdateJob = async (req, res) => {
+  try {
+    const context = getSecurityContext(req);
+    const updated = await jobRepo.updateJob(req.params.id, req.body, context);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+};
+app.put("/api/jobs/:id", handleUpdateJob);
+app.patch("/api/jobs/:id", handleUpdateJob);
 app.post("/api/jobs/:id/cancel", async (req, res) => {
   try {
     const context = getSecurityContext(req);
@@ -6758,7 +6962,7 @@ app.post("/api/jobs/:id/cancel", async (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
-app.get("/api/estimations", async (req, res) => {
+app.get(["/api/estimations", "/api/job-costings"], async (req, res) => {
   try {
     const context = getSecurityContext(req);
     const result = await estimationRepo.listEstimations(context);
@@ -6767,7 +6971,7 @@ app.get("/api/estimations", async (req, res) => {
     res.status(403).json({ error: err.message });
   }
 });
-app.get("/api/estimations/stats", async (req, res) => {
+app.get(["/api/estimations/stats", "/api/job-costings/stats"], async (req, res) => {
   try {
     const context = getSecurityContext(req);
     const stats = await estimationRepo.getEstimationStats(context);
@@ -6776,19 +6980,19 @@ app.get("/api/estimations/stats", async (req, res) => {
     res.status(403).json({ error: err.message });
   }
 });
-app.get("/api/estimations/:id", async (req, res) => {
+app.get(["/api/estimations/:id", "/api/job-costings/:id"], async (req, res) => {
   try {
     const context = getSecurityContext(req);
     const item = await estimationRepo.getEstimation(req.params.id, context);
     if (!item) {
-      return res.status(404).json({ error: "Estimation not found" });
+      return res.status(404).json({ error: "Job costing record not found" });
     }
     res.json(item);
   } catch (err) {
     res.status(403).json({ error: err.message });
   }
 });
-app.post("/api/estimations", async (req, res) => {
+app.post(["/api/estimations", "/api/job-costings"], async (req, res) => {
   try {
     const context = getSecurityContext(req);
     const created = await estimationRepo.createEstimation(req.body, context);
@@ -6797,7 +7001,7 @@ app.post("/api/estimations", async (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
-app.put("/api/estimations/:id", async (req, res) => {
+app.put(["/api/estimations/:id", "/api/job-costings/:id"], async (req, res) => {
   try {
     const context = getSecurityContext(req);
     const updated = await estimationRepo.updateEstimation(req.params.id, req.body, context);
@@ -6806,11 +7010,11 @@ app.put("/api/estimations/:id", async (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
-app.delete("/api/estimations/:id", async (req, res) => {
+app.delete(["/api/estimations/:id", "/api/job-costings/:id"], async (req, res) => {
   try {
     const context = getSecurityContext(req);
     await estimationRepo.deleteEstimation(req.params.id, context);
-    res.json({ success: true, message: "Estimation deleted successfully" });
+    res.json({ success: true, message: "Job costing record deleted successfully" });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

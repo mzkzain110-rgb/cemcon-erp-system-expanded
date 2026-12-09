@@ -358,6 +358,30 @@ app.get('/api/employees', async (req: Request, res: Response) => {
   try {
     const context = getSecurityContext(req);
     const result = await employeeRepo.listEmployees({}, context);
+    try {
+      const structs = await payrollRepo.listSalaryStructures(context);
+      const structByEmpId = new Map<string, any>();
+      for (const s of structs?.data || []) {
+        if (s.employee_id) structByEmpId.set(s.employee_id, s);
+      }
+      result.data = (result.data || []).map((emp: any) => {
+        const st = structByEmpId.get(emp.employee_id);
+        const rawBase = Number(emp.base_salary || 0);
+        const structBase = Number(st?.base_rate || 0);
+        return {
+          ...emp,
+          salary_type: emp.salary_type || st?.salary_type || 'FIXED',
+          base_salary: rawBase > 0 ? rawBase : structBase,
+          overtime_rate: Number(emp.overtime_rate || st?.overtime_rate || 0),
+          housing_allowance: Number(emp.housing_allowance || st?.housing_allowance || 0),
+          transport_allowance: Number(emp.transport_allowance || st?.transport_allowance || 0),
+          other_allowances: Number(emp.other_allowances || st?.other_allowances || 0),
+          currency: emp.currency || st?.currency || 'AED',
+        };
+      });
+    } catch (structErr) {
+      console.warn('Could not merge SalaryStructures into employee list:', structErr);
+    }
     res.json(result);
   } catch (err: any) {
     res.status(403).json({ error: err.message });
@@ -384,11 +408,24 @@ app.post('/api/employees', async (req: Request, res: Response) => {
       passport_place_of_issue,
       nationality,
       profile_photo,
+      salary_type = 'FIXED',
+      base_salary = 0,
+      overtime_rate = 0,
+      housing_allowance = 0,
+      transport_allowance = 0,
+      other_allowances = 0,
+      currency = 'AED',
     } = req.body;
 
     if (!employee_no || !full_name || !designation || !department_id || !email) {
       return res.status(400).json({ error: 'Missing required employee fields: employee_no, full_name, designation, department_id, email.' });
     }
+
+    const numericBaseSalary = Number(base_salary || 0);
+    const numericOtRate = Number(overtime_rate || 0);
+    const numericHousing = Number(housing_allowance || 0);
+    const numericTransport = Number(transport_allowance || 0);
+    const numericOtherAllow = Number(other_allowances || 0);
 
     const created = await employeeRepo.createEmployee(
       {
@@ -408,11 +445,49 @@ app.post('/api/employees', async (req: Request, res: Response) => {
         passport_place_of_issue: passport_place_of_issue || '',
         nationality: nationality || passport_country || '',
         profile_photo: profile_photo || '',
+        salary_type,
+        base_salary: numericBaseSalary,
+        overtime_rate: numericOtRate,
+        housing_allowance: numericHousing,
+        transport_allowance: numericTransport,
+        other_allowances: numericOtherAllow,
+        currency,
         tenant_id: context.tenantId,
         company_id: context.companyId,
       },
       context
     );
+
+    if (
+      numericBaseSalary > 0 ||
+      numericHousing > 0 ||
+      numericTransport > 0 ||
+      numericOtherAllow > 0 ||
+      numericOtRate > 0 ||
+      req.body.salary_type !== undefined
+    ) {
+      try {
+        await payrollRepo.upsertSalaryStructure(
+          {
+            employee_id: created.employee_id,
+            employee_no: created.employee_no,
+            employee_name: created.full_name,
+            designation: created.designation,
+            salary_type,
+            base_rate: numericBaseSalary,
+            overtime_rate: numericOtRate,
+            housing_allowance: numericHousing,
+            transport_allowance: numericTransport,
+            other_allowances: numericOtherAllow,
+            currency,
+            status: status === 'INACTIVE' || status === 'TERMINATED' ? 'INACTIVE' : 'ACTIVE',
+          },
+          context
+        );
+      } catch (salErr) {
+        console.warn('Could not sync employee SalaryStructure on create:', salErr);
+      }
+    }
 
     // If passport info is provided, also automatically link to EmployeeDocuments for HR expiry surveillance
     if (passport_no && passport_expiry_date) {
@@ -442,7 +517,7 @@ app.post('/api/employees', async (req: Request, res: Response) => {
   }
 });
 
-app.patch('/api/employees/:id', async (req: Request, res: Response) => {
+const handleUpdateEmployee = async (req: Request, res: Response) => {
   try {
     const context = getSecurityContext(req);
     const updates = { ...req.body };
@@ -454,7 +529,52 @@ app.patch('/api/employees/:id', async (req: Request, res: Response) => {
       updates.cancellation_date = null;
     }
 
+    if (updates.base_salary !== undefined) updates.base_salary = Number(updates.base_salary || 0);
+    if (updates.overtime_rate !== undefined) updates.overtime_rate = Number(updates.overtime_rate || 0);
+    if (updates.housing_allowance !== undefined) updates.housing_allowance = Number(updates.housing_allowance || 0);
+    if (updates.transport_allowance !== undefined) updates.transport_allowance = Number(updates.transport_allowance || 0);
+    if (updates.other_allowances !== undefined) updates.other_allowances = Number(updates.other_allowances || 0);
+
     const updated = await employeeRepo.updateEmployee(req.params.id, updates, context);
+
+    const hasSalaryUpdate =
+      updates.salary_type !== undefined ||
+      updates.base_salary !== undefined ||
+      updates.overtime_rate !== undefined ||
+      updates.housing_allowance !== undefined ||
+      updates.transport_allowance !== undefined ||
+      updates.other_allowances !== undefined;
+
+    if (hasSalaryUpdate || updates.full_name !== undefined || updates.designation !== undefined || updates.employee_no !== undefined) {
+      try {
+        const existingStructs = await payrollRepo.listSalaryStructures(context);
+        const existingStruct = existingStructs.data?.find((s: any) => s.employee_id === req.params.id);
+        if (hasSalaryUpdate || existingStruct) {
+          await payrollRepo.upsertSalaryStructure(
+            {
+              employee_id: req.params.id,
+              employee_no: updated.employee_no,
+              employee_name: updated.full_name,
+              designation: updated.designation,
+              salary_type: updates.salary_type ?? updated.salary_type ?? existingStruct?.salary_type ?? 'FIXED',
+              base_rate: updates.base_salary ?? updated.base_salary ?? existingStruct?.base_rate ?? 0,
+              overtime_rate: updates.overtime_rate ?? updated.overtime_rate ?? existingStruct?.overtime_rate ?? 0,
+              housing_allowance: updates.housing_allowance ?? updated.housing_allowance ?? existingStruct?.housing_allowance ?? 0,
+              transport_allowance: updates.transport_allowance ?? updated.transport_allowance ?? existingStruct?.transport_allowance ?? 0,
+              other_allowances: updates.other_allowances ?? updated.other_allowances ?? existingStruct?.other_allowances ?? 0,
+              currency: updates.currency ?? updated.currency ?? existingStruct?.currency ?? 'AED',
+              payment_method: existingStruct?.payment_method ?? 'BANK_WPS',
+              bank_name: existingStruct?.bank_name ?? 'Emirates NBD',
+              iban: existingStruct?.iban ?? '',
+              status: updated.status === 'INACTIVE' || updated.status === 'TERMINATED' ? 'INACTIVE' : 'ACTIVE',
+            },
+            context
+          );
+        }
+      } catch (salErr) {
+        console.warn('Could not sync SalaryStructure on employee update:', salErr);
+      }
+    }
 
     // If passport updated, update/create document record if needed
     if (updates.passport_no && updates.passport_expiry_date) {
@@ -498,7 +618,10 @@ app.patch('/api/employees/:id', async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
-});
+};
+
+app.patch('/api/employees/:id', handleUpdateEmployee);
+app.put('/api/employees/:id', handleUpdateEmployee);
 
 app.delete('/api/employees/:id', async (req: Request, res: Response) => {
   try {
@@ -1136,8 +1259,8 @@ app.post('/api/jobs', async (req: Request, res: Response) => {
       receivedBy,
     } = req.body;
 
-    const resolvedTitle = title || scopeDescription?.slice(0, 50) || 'Fabrication Job Order';
-    const resolvedScope = scopeDescription || title || 'General works and fabrication execution';
+    const resolvedTitle = title || scopeDescription?.slice(0, 50) || 'Job Order';
+    const resolvedScope = scopeDescription || title || '';
 
     const job = await jobRepo.createJob(
       {
@@ -1150,11 +1273,11 @@ app.post('/api/jobs', async (req: Request, res: Response) => {
         location,
         deadline,
         priority: priority || 'Normal',
-        materials,
-        manpower,
-        equipment,
-        overheadsEstimate,
-        totalEstimatedCost,
+        materials: Array.isArray(materials) ? materials : [],
+        manpower: Array.isArray(manpower) ? manpower : [],
+        equipment: Array.isArray(equipment) ? equipment : [],
+        overheadsEstimate: overheadsEstimate !== undefined ? Number(overheadsEstimate) : 0,
+        totalEstimatedCost: totalEstimatedCost !== undefined ? Number(totalEstimatedCost) : undefined,
         preparedBy,
         approvedBy,
         receivedBy,
@@ -1168,6 +1291,19 @@ app.post('/api/jobs', async (req: Request, res: Response) => {
   }
 });
 
+const handleUpdateJob = async (req: Request, res: Response) => {
+  try {
+    const context = getSecurityContext(req);
+    const updated = await jobRepo.updateJob(req.params.id, req.body, context);
+    res.json(updated);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+};
+
+app.put('/api/jobs/:id', handleUpdateJob);
+app.patch('/api/jobs/:id', handleUpdateJob);
+
 app.post('/api/jobs/:id/cancel', async (req: Request, res: Response) => {
   try {
     const context = getSecurityContext(req);
@@ -1179,8 +1315,8 @@ app.post('/api/jobs/:id/cancel', async (req: Request, res: Response) => {
   }
 });
 
-// 4b. Job Estimations Suite (Cost, Labour, Materials, Subcontract, Misc)
-app.get('/api/estimations', async (req: Request, res: Response) => {
+// 4b. Job Costing Suite (Actual Cost, Labour, Materials, Subcontract, Misc) + backwards-compatible /api/estimations
+app.get(['/api/estimations', '/api/job-costings'], async (req: Request, res: Response) => {
   try {
     const context = getSecurityContext(req);
     const result = await estimationRepo.listEstimations(context);
@@ -1190,7 +1326,7 @@ app.get('/api/estimations', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/estimations/stats', async (req: Request, res: Response) => {
+app.get(['/api/estimations/stats', '/api/job-costings/stats'], async (req: Request, res: Response) => {
   try {
     const context = getSecurityContext(req);
     const stats = await estimationRepo.getEstimationStats(context);
@@ -1200,12 +1336,12 @@ app.get('/api/estimations/stats', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/estimations/:id', async (req: Request, res: Response) => {
+app.get(['/api/estimations/:id', '/api/job-costings/:id'], async (req: Request, res: Response) => {
   try {
     const context = getSecurityContext(req);
     const item = await estimationRepo.getEstimation(req.params.id, context);
     if (!item) {
-      return res.status(404).json({ error: 'Estimation not found' });
+      return res.status(404).json({ error: 'Job costing record not found' });
     }
     res.json(item);
   } catch (err: any) {
@@ -1213,7 +1349,7 @@ app.get('/api/estimations/:id', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/estimations', async (req: Request, res: Response) => {
+app.post(['/api/estimations', '/api/job-costings'], async (req: Request, res: Response) => {
   try {
     const context = getSecurityContext(req);
     const created = await estimationRepo.createEstimation(req.body, context);
@@ -1223,7 +1359,7 @@ app.post('/api/estimations', async (req: Request, res: Response) => {
   }
 });
 
-app.put('/api/estimations/:id', async (req: Request, res: Response) => {
+app.put(['/api/estimations/:id', '/api/job-costings/:id'], async (req: Request, res: Response) => {
   try {
     const context = getSecurityContext(req);
     const updated = await estimationRepo.updateEstimation(req.params.id, req.body, context);
@@ -1233,11 +1369,11 @@ app.put('/api/estimations/:id', async (req: Request, res: Response) => {
   }
 });
 
-app.delete('/api/estimations/:id', async (req: Request, res: Response) => {
+app.delete(['/api/estimations/:id', '/api/job-costings/:id'], async (req: Request, res: Response) => {
   try {
     const context = getSecurityContext(req);
     await estimationRepo.deleteEstimation(req.params.id, context);
-    res.json({ success: true, message: 'Estimation deleted successfully' });
+    res.json({ success: true, message: 'Job costing record deleted successfully' });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }

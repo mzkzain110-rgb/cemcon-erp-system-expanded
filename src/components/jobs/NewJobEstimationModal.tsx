@@ -31,6 +31,7 @@ interface NewJobEstimationModalProps {
   activeCompany: CemconCompanyInfo;
   existingJobs?: any[];
   editEstimation?: any | null;
+  defaultJobNumber?: string;
 }
 
 export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
@@ -40,36 +41,30 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
   activeCompany,
   existingJobs = [],
   editEstimation = null,
+  defaultJobNumber = '',
 }) => {
   const [activeTab, setActiveTab] = useState<'job_cost' | 'labour' | 'material' | 'subcontract' | 'misc'>('job_cost');
 
   // Header & Job Reference
-  const [jobNumber, setJobNumber] = useState(editEstimation?.job_number || '');
+  const [jobNumber, setJobNumber] = useState(editEstimation?.job_number || defaultJobNumber || '');
   const [projectName, setProjectName] = useState(editEstimation?.project_name || '');
   const [clientName, setClientName] = useState(editEstimation?.client_name || '');
   const [location, setLocation] = useState(editEstimation?.location || '');
-  const [revision, setRevision] = useState(editEstimation?.revision || 'R0');
-  const [status, setStatus] = useState(editEstimation?.status || 'DRAFT');
+  const [revision, setRevision] = useState(editEstimation?.revision || 'ACTUAL');
+  const [status, setStatus] = useState(editEstimation?.status || 'APPROVED');
   const [estimationDate, setEstimationDate] = useState(
     editEstimation?.estimation_date || new Date().toISOString().split('T')[0]
   );
-  const [validUntil, setValidUntil] = useState(
-    editEstimation?.valid_until ||
-      new Date(Date.now() + 90 * 86400000).toISOString().split('T')[0]
-  );
   const [currency, setCurrency] = useState(editEstimation?.currency || 'AED');
   const [sellingPrice, setSellingPrice] = useState<number>(
-    editEstimation?.selling_price || editEstimation?.contract_target_price || 0
-  );
-  const [targetMarkupPercent, setTargetMarkupPercent] = useState<number>(
-    editEstimation?.markup_margin_percent || 25
+    Number(editEstimation?.selling_price ?? editEstimation?.contract_target_price ?? 0)
   );
   const [preparedBy, setPreparedBy] = useState(editEstimation?.prepared_by || '');
   const [reviewedBy, setReviewedBy] = useState(editEstimation?.reviewed_by || '');
   const [approvedBy, setApprovedBy] = useState(editEstimation?.approved_by || '');
   const [notes, setNotes] = useState(editEstimation?.notes || '');
 
-  // Section 2: Labour Manhours & Manpower
+  // Section 2: Actual Labour Manhours & Manpower
   const [labourRows, setLabourRows] = useState<LabourBreakdownItem[]>(() => {
     if (editEstimation?.labour_breakdown_json) {
       try {
@@ -80,7 +75,7 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
     return [];
   });
 
-  // Section 3: Material Cost
+  // Section 3: Actual Material Cost
   const [materialRows, setMaterialRows] = useState<MaterialBreakdownItem[]>(() => {
     if (editEstimation?.materials_breakdown_json) {
       try {
@@ -91,7 +86,7 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
     return [];
   });
 
-  // Section 4: Subcontractor Expenses
+  // Section 4: Actual Subcontractor Expenses
   const [subcontractRows, setSubcontractRows] = useState<SubcontractBreakdownItem[]>(() => {
     if (editEstimation?.subcontract_breakdown_json) {
       try {
@@ -102,7 +97,7 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
     return [];
   });
 
-  // Section 5: Misc Expenses
+  // Section 5: Actual Misc Expenses
   const [miscRows, setMiscRows] = useState<MiscBreakdownItem[]>(() => {
     if (editEstimation?.misc_breakdown_json) {
       try {
@@ -121,13 +116,19 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
     setJobNumber(jNum);
     const matched = existingJobs.find((j) => j.job_number === jNum);
     if (matched) {
-      if (matched.title) setProjectName(matched.title);
+      setProjectName(matched.scope_description || matched.title || '');
       if (matched.client_name) setClientName(matched.client_name);
       if (matched.location) setLocation(matched.location);
     }
   };
 
-  // Calculations
+  useEffect(() => {
+    if (isOpen && !editEstimation && defaultJobNumber) {
+      handleJobSelect(defaultJobNumber);
+    }
+  }, [isOpen, defaultJobNumber, editEstimation]);
+
+  // Actual Calculations (zero projections/assumptions)
   const totalLabourCost = labourRows.reduce((acc, r) => acc + (Number(r.totalCost) || 0), 0);
   const totalManhours = labourRows.reduce(
     (acc, r) => acc + (Number(r.regularHours || 0) + Number(r.overtimeHours || 0)) * (Number(r.headcount) || 1),
@@ -138,17 +139,12 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
   const totalMiscCost = miscRows.reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
   const totalJobCost = totalLabourCost + totalMaterialCost + totalSubcontractCost + totalMiscCost;
 
-  // Auto update selling price based on markup if selling price is 0
-  useEffect(() => {
-    if (sellingPrice === 0 && totalJobCost > 0) {
-      const suggested = totalJobCost * (1 + targetMarkupPercent / 100);
-      setSellingPrice(Math.round(suggested / 100) * 100);
-    }
-  }, [totalJobCost, targetMarkupPercent]);
-
-  const grossProfit = (Number(sellingPrice) || 0) - totalJobCost;
+  const actualContractValue = Number(sellingPrice) || 0;
+  const grossProfit = actualContractValue > 0 ? actualContractValue - totalJobCost : 0;
   const grossMarginPercent =
-    totalJobCost > 0 ? Number(((grossProfit / totalJobCost) * 100).toFixed(1)) : targetMarkupPercent;
+    actualContractValue > 0 && totalJobCost > 0
+      ? Number(((grossProfit / totalJobCost) * 100).toFixed(1))
+      : 0;
 
   // Row update helpers
   const updateLabourRow = (index: number, field: keyof LabourBreakdownItem, val: any) => {
@@ -159,7 +155,7 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
     const regRate = Number(item.hourlyRate || 0);
     const otRate = Number(item.otRate || regRate * 1.5);
     const heads = Number(item.headcount || 1);
-    item.totalCost = Math.round((regHrs * regRate + otHrs * otRate) * heads);
+    item.totalCost = Math.round((regHrs * regRate + otHrs * otRate) * heads * 100) / 100;
     updated[index] = item;
     setLabourRows(updated);
   };
@@ -169,13 +165,13 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
       ...labourRows,
       {
         id: String(Date.now()),
-        trade: 'Certified Fabricator / Welder',
-        headcount: 2,
-        regularHours: 160,
-        overtimeHours: 20,
-        hourlyRate: 45,
-        otRate: 67.5,
-        totalCost: 19100,
+        trade: '',
+        headcount: 1,
+        regularHours: 0,
+        overtimeHours: 0,
+        hourlyRate: 0,
+        otRate: 0,
+        totalCost: 0,
       },
     ]);
   };
@@ -190,7 +186,7 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
     const qty = Number(item.quantity || 0);
     const rate = Number(item.unitRate || 0);
     const waste = Number(item.wastePercent || 0);
-    item.totalCost = Math.round(qty * rate * (1 + waste / 100));
+    item.totalCost = Math.round(qty * rate * (1 + waste / 100) * 100) / 100;
     updated[index] = item;
     setMaterialRows(updated);
   };
@@ -200,14 +196,14 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
       ...materialRows,
       {
         id: String(Date.now()),
-        itemCode: 'STL-RAW-01',
-        description: 'Structural Steel Section / Plate',
-        specification: 'EN 10025 S355JR',
-        quantity: 10,
-        uom: 'TON',
-        unitRate: 3500,
-        wastePercent: 3,
-        totalCost: 36050,
+        itemCode: '',
+        description: '',
+        specification: '',
+        quantity: 1,
+        uom: 'PCS',
+        unitRate: 0,
+        wastePercent: 0,
+        totalCost: 0,
       },
     ]);
   };
@@ -221,7 +217,7 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
     const item = { ...updated[index], [field]: val };
     const units = Number(item.units || 0);
     const unitPrice = Number(item.unitPrice || 0);
-    item.totalCost = Math.round(units * unitPrice);
+    item.totalCost = Math.round(units * unitPrice * 100) / 100;
     updated[index] = item;
     setSubcontractRows(updated);
   };
@@ -231,13 +227,13 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
       ...subcontractRows,
       {
         id: String(Date.now()),
-        serviceName: 'Specialized Testing / Coating Subcontract',
-        subcontractor: 'Approved Vendor LLC',
-        scopeOfWork: 'Inspection and surface protective treatment',
+        serviceName: '',
+        subcontractor: '',
+        scopeOfWork: '',
         units: 1,
         uom: 'LOT',
-        unitPrice: 5000,
-        totalCost: 5000,
+        unitPrice: 0,
+        totalCost: 0,
       },
     ]);
   };
@@ -259,10 +255,10 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
       ...miscRows,
       {
         id: String(Date.now()),
-        expenseCategory: 'Logistics & Consumables',
-        description: 'Site permits and consumable replenishment',
-        amount: 2500,
-        remarks: 'Direct expense',
+        expenseCategory: '',
+        description: '',
+        amount: 0,
+        remarks: '',
       },
     ]);
   };
@@ -278,16 +274,16 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
 
     const payload = {
       job_number: jobNumber,
-      project_name: projectName || `Engineering Works for Job #${jobNumber}`,
+      project_name: projectName || `Job #${jobNumber}`,
       client_name: clientName || 'Commercial Client',
       location,
       revision,
       status,
       estimation_date: estimationDate,
-      valid_until: validUntil,
+      valid_until: '',
       currency,
-      contract_target_price: Number(sellingPrice),
-      selling_price: Number(sellingPrice),
+      contract_target_price: Number(sellingPrice) || 0,
+      selling_price: Number(sellingPrice) || 0,
       markup_margin_percent: grossMarginPercent,
       estimated_gross_profit: grossProfit,
       total_job_cost: totalJobCost,
@@ -347,14 +343,14 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold text-white tracking-tight">
-                  {editEstimation ? `Edit Job Estimation • ${editEstimation.estimation_no}` : 'New Job Cost Estimation'}
+                  {editEstimation ? `Edit Job Costing • ${editEstimation.estimation_no}` : 'New Actual Job Costing'}
                 </h2>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
                   {activeCompany.name}
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                Itemize Labour Manhours, Raw Materials, Subcontract Services & Misc Expenses with real-time gross margin computation.
+                Record actual incurred Labour, Materials, Subcontractor &amp; Miscellaneous costs (no projected/assumed values).
               </p>
             </div>
           </div>
@@ -410,13 +406,13 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
 
           <div className="p-2 rounded-lg bg-blue-900/30 border border-blue-600/40 col-span-2 sm:col-span-1">
             <span className="text-[10px] uppercase font-bold text-blue-300 flex items-center gap-1">
-              <Sparkles className="h-3 w-3 text-blue-400" /> Total Job Cost
+              <Sparkles className="h-3 w-3 text-blue-400" /> Total Actual Cost
             </span>
             <div className="text-base font-extrabold text-white mt-0.5">
               {currency} {totalJobCost.toLocaleString()}
             </div>
             <div className="text-[10px] text-emerald-400 font-mono font-semibold">
-              Margin: {grossMarginPercent}%
+              {actualContractValue > 0 ? `Margin: ${grossMarginPercent}%` : 'Actual Incurred'}
             </div>
           </div>
         </div>
@@ -424,11 +420,11 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
         {/* Section Tabs */}
         <div className="px-6 border-b border-slate-800 bg-slate-950/40 flex items-center gap-1 overflow-x-auto">
           {[
-            { id: 'job_cost', label: '1. Job Cost & Target', icon: Calculator },
-            { id: 'labour', label: `2. Labour (${totalManhours}h)`, icon: Users },
-            { id: 'material', label: `3. Materials (${materialRows.length})`, icon: Layers },
-            { id: 'subcontract', label: `4. Subcontractors (${subcontractRows.length})`, icon: Wrench },
-            { id: 'misc', label: `5. Misc Expenses (${miscRows.length})`, icon: DollarSign },
+            { id: 'job_cost', label: '1. Actual Job Summary', icon: Calculator },
+            { id: 'labour', label: `2. Actual Labour (${totalManhours}h)`, icon: Users },
+            { id: 'material', label: `3. Actual Materials (${materialRows.length})`, icon: Layers },
+            { id: 'subcontract', label: `4. Actual Subcontractors (${subcontractRows.length})`, icon: Wrench },
+            { id: 'misc', label: `5. Actual Misc (${miscRows.length})`, icon: DollarSign },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -528,21 +524,21 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Revision Number</label>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Revision / Stage</label>
                   <select
                     value={revision}
                     onChange={(e) => setRevision(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs font-mono"
                   >
-                    <option value="R0">R0 (Original Draft)</option>
-                    <option value="R1">R1 (First Revision)</option>
-                    <option value="R2">R2 (Client Revised)</option>
-                    <option value="FINAL">FINAL (Approved)</option>
+                    <option value="ACTUAL">ACTUAL (Incurred)</option>
+                    <option value="FINAL">FINAL (Job Closed)</option>
+                    <option value="R1">R1 (Updated)</option>
+                    <option value="R0">R0 (Initial)</option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Estimation Date</label>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Costing Date</label>
                   <input
                     type="date"
                     required
@@ -553,29 +549,29 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Commercial Status</label>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Costing Status</label>
                   <select
                     value={status}
                     onChange={(e) => setStatus(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs font-semibold"
                   >
-                    <option value="APPROVED">APPROVED (Authorized)</option>
-                    <option value="SUBMITTED">SUBMITTED (Pending)</option>
+                    <option value="APPROVED">APPROVED (Verified Actual)</option>
+                    <option value="SUBMITTED">SUBMITTED (Pending Review)</option>
                     <option value="DRAFT">DRAFT (In Progress)</option>
                     <option value="REVISED">REVISED</option>
                   </select>
                 </div>
               </div>
 
-              {/* Commercial Pricing & Margin Cards */}
+              {/* Actual Cost & Contract Value Summary Cards */}
               <div className="p-4 rounded-xl bg-slate-800/40 border border-slate-700 space-y-3">
                 <h4 className="text-xs font-bold text-white flex items-center gap-1.5 uppercase tracking-wider">
-                  <Calculator className="h-4 w-4 text-blue-400" /> Commercial Contract Pricing & Gross Margin
+                  <Calculator className="h-4 w-4 text-blue-400" /> Actual Incurred Cost &amp; Contract Value
                 </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1">
-                      Total Calculated Cost ({currency})
+                      Total Actual Cost Incurred ({currency})
                     </label>
                     <input
                       type="text"
@@ -587,39 +583,37 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
 
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1">
-                      Target Selling Price ({currency})
+                      Actual Contract / Invoiced Value ({currency})
                     </label>
                     <input
                       type="number"
+                      min="0"
+                      step="any"
+                      placeholder="0.00"
                       value={sellingPrice}
-                      onChange={(e) => setSellingPrice(Number(e.target.value))}
+                      onChange={(e) => setSellingPrice(Number(e.target.value) || 0)}
                       className="w-full bg-slate-800 border border-emerald-500/50 text-white rounded-lg px-3 py-2 text-xs font-mono font-bold focus:ring-1 focus:ring-emerald-400"
                     />
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1">
-                      Target Markup Margin %
-                    </label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={targetMarkupPercent}
-                      onChange={(e) => setTargetMarkupPercent(Number(e.target.value))}
-                      className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
-                      Projected Gross Profit ({currency})
+                      Actual Profit / Loss ({currency})
                     </label>
                     <input
                       type="text"
                       disabled
-                      value={`${currency} ${grossProfit.toLocaleString()} (${grossMarginPercent}%)`}
+                      value={
+                        actualContractValue > 0
+                          ? `${currency} ${grossProfit.toLocaleString()} (${grossMarginPercent}%)`
+                          : 'Enter invoiced value to compute'
+                      }
                       className={`w-full bg-slate-900 border text-xs font-mono font-bold rounded-lg px-3 py-2 ${
-                        grossProfit >= 0 ? 'text-emerald-400 border-emerald-500/30' : 'text-rose-400 border-rose-500/30'
+                        actualContractValue === 0
+                          ? 'text-slate-400 border-slate-700'
+                          : grossProfit >= 0
+                          ? 'text-emerald-400 border-emerald-500/30'
+                          : 'text-rose-400 border-rose-500/30'
                       }`}
                     />
                   </div>
@@ -629,7 +623,7 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
               {/* Signatures & Notes */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Prepared By (Estimator)</label>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Prepared By (Cost Controller)</label>
                   <input
                     type="text"
                     value={preparedBy}
@@ -658,7 +652,7 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Commercial Notes & Assumptions</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Actual Costing Notes &amp; Remarks</label>
                 <textarea
                   rows={2}
                   value={notes}
@@ -1125,11 +1119,15 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
           {/* Modal Footer Controls */}
           <div className="pt-4 border-t border-slate-800 flex items-center justify-between">
             <div className="text-xs text-slate-400">
-              <span className="font-semibold text-white">Grand Cost: {currency} {totalJobCost.toLocaleString()}</span>
-              <span className="mx-2">•</span>
-              <span>Margin: {grossMarginPercent}%</span>
-              <span className="mx-2">•</span>
-              <span>Profit: {currency} {grossProfit.toLocaleString()}</span>
+              <span className="font-semibold text-white">Actual Total Cost: {currency} {totalJobCost.toLocaleString()}</span>
+              {actualContractValue > 0 && (
+                <>
+                  <span className="mx-2">•</span>
+                  <span>Margin: {grossMarginPercent}%</span>
+                  <span className="mx-2">•</span>
+                  <span>Profit: {currency} {grossProfit.toLocaleString()}</span>
+                </>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -1145,7 +1143,7 @@ export const NewJobEstimationModal: React.FC<NewJobEstimationModalProps> = ({
                 className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-blue-500/20 transition flex items-center gap-1.5"
               >
                 <CheckCircle2 className="h-4 w-4" />
-                {saving ? 'Saving...' : editEstimation ? 'Update Job Estimation' : 'Save & Register Estimation'}
+                {saving ? 'Saving...' : editEstimation ? 'Update Job Costing' : 'Save & Record Job Costing'}
               </button>
             </div>
           </div>

@@ -19,6 +19,8 @@ import {
   Layers,
   Calculator,
   Loader2,
+  Edit3,
+  Save,
 } from 'lucide-react';
 import {
   exportJobOrderPdf,
@@ -50,7 +52,7 @@ export interface JobOrderRecord {
 }
 
 interface JobOrderModalProps {
-  mode: 'create' | 'view';
+  mode: 'create' | 'edit' | 'view';
   job?: JobOrderRecord | null;
   activeCompany: CemconCompanyInfo;
   tenantName: string;
@@ -66,6 +68,13 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
   onClose,
   onJobCreated,
 }) => {
+  const [currentMode, setCurrentMode] = useState<'create' | 'edit' | 'view'>(mode);
+  const isReadOnly = currentMode === 'view';
+
+  useEffect(() => {
+    setCurrentMode(mode);
+  }, [mode, job?.job_id]);
+
   // Selected operating company for header (defaults to active, selectable)
   const [company, setCompany] = useState<CemconCompanyInfo>(activeCompany);
 
@@ -137,6 +146,7 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const printCanvasRef = useRef<HTMLDivElement>(null);
 
   const showToast = (msg: string) => {
@@ -146,7 +156,7 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
 
   // Fetch next sequential job number from backend mutex engine
   useEffect(() => {
-    if (mode === 'create') {
+    if (currentMode === 'create') {
       setLoadingNumber(true);
       fetch('/api/jobs/next-number')
         .then((res) => res.json())
@@ -161,8 +171,10 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
         .finally(() => {
           setLoadingNumber(false);
         });
+    } else if (job?.job_number) {
+      setAutoJobNumber(job.job_number);
     }
-  }, [mode, company.code]);
+  }, [currentMode, company.code, job?.job_number]);
 
   // Dynamic calculations
   const materialsSubtotal = materials.reduce(
@@ -387,52 +399,64 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
     }
   };
 
-  // Submit & Save Job Order
+  // Submit & Save or Update Job Order
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!jobDescription.trim() && !clientName.trim()) {
-      showToast('Please provide a Client Name and Job Description.');
+    setFormError(null);
+
+    if (!clientName.trim() || !location.trim() || !jobDescription.trim()) {
+      const msg = 'Client Name, Location, and Job Description are required to save a Job Order.';
+      setFormError(msg);
+      showToast(msg);
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/jobs', {
-        method: 'POST',
+      const payload = {
+        clientName: clientName.trim(),
+        title: jobDescription.trim().slice(0, 60) || 'Job Order',
+        scopeDescription: jobDescription.trim(),
+        location: location.trim(),
+        deadline: deadline || undefined,
+        priority,
+        materials,
+        manpower,
+        equipment,
+        overheadsEstimate: Number(overheads) || 0,
+        totalEstimatedCost: totalProjectCost,
+        preparedBy: preparedBy.trim(),
+        approvedBy: approvedBy.trim(),
+        receivedBy: receivedBy.trim(),
+      };
+
+      const isEdit = currentMode === 'edit' && !!job?.job_id;
+      const res = await fetch(isEdit ? `/api/jobs/${job!.job_id}` : '/api/jobs', {
+        method: isEdit ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clientName: clientName.trim() || 'Commercial Client',
-          title: jobDescription.slice(0, 50) || 'Fabrication Job Order',
-          scopeDescription: jobDescription.trim(),
-          location: location.trim(),
-          deadline: deadline || undefined,
-          priority,
-          materials,
-          manpower,
-          equipment,
-          overheadsEstimate: overheads,
-          totalEstimatedCost: totalProjectCost,
-          preparedBy,
-          approvedBy,
-          receivedBy,
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Failed to create job order.');
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Failed to ${isEdit ? 'update' : 'create'} job order.`);
       }
 
-      const createdJob = await res.json();
-      showToast(`Job Order #${createdJob.job_number} assigned and registered!`);
+      const savedJob = await res.json();
+      showToast(
+        isEdit
+          ? `Job Order #${savedJob.job_number} updated successfully!`
+          : `Job Order #${savedJob.job_number} assigned and registered!`
+      );
       if (onJobCreated) {
-        onJobCreated(createdJob);
+        onJobCreated(savedJob);
       }
       setTimeout(() => {
         onClose();
-      }, 800);
+      }, 600);
     } catch (err: any) {
-      console.error('Error creating job:', err);
+      console.error('Error saving job:', err);
+      setFormError(err.message);
       showToast(`Error: ${err.message}`);
     } finally {
       setIsSubmitting(false);
@@ -459,14 +483,18 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold text-white tracking-tight">
-                  {mode === 'create' ? 'Create New Controlled Job Order' : `Job Order #${job?.job_number}`}
+                  {currentMode === 'create'
+                    ? 'Create New Controlled Job Order'
+                    : currentMode === 'edit'
+                    ? `Edit Job Order #${autoJobNumber}`
+                    : `Job Order #${autoJobNumber}`}
                 </h2>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 font-bold border border-blue-500/30">
-                  AUTO-ASSIGNED SEQ
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-500/20 text-blue-400 font-bold border border-blue-500/30">
+                  {currentMode === 'create' ? 'AUTO-ASSIGNED SEQ' : currentMode === 'edit' ? 'EDIT MODE' : 'READ ONLY'}
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                Official Works, Materials, Manpower, Equipment & Overheads Register
+                Only Client Name, Location &amp; Job Description are required now — Materials, Manpower &amp; Equipment can be added later via Edit.
               </p>
             </div>
           </div>
@@ -539,6 +567,13 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
 
         {/* Modal Scrollable Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {formError && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-rose-400 flex-shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
+
           {/* Top Metadata Strip: Job Order No, Date, Client, Location, Deadline, Priority */}
           <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-3 p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs">
             {/* 1. Job Order No */}
@@ -558,50 +593,54 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
               </label>
               <input
                 type="date"
+                disabled={isReadOnly}
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-blue-500"
+                className="w-full bg-slate-900 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-blue-500 disabled:opacity-75"
               />
             </div>
 
             {/* 3. Client's Name */}
             <div className="lg:col-span-2">
-              <label className="block text-slate-400 font-semibold mb-1 flex items-center gap-1">
-                <Building2 className="h-3 w-3 text-slate-400" /> Client's Name:
+              <label className="block text-slate-300 font-semibold mb-1 flex items-center gap-1">
+                <Building2 className="h-3 w-3 text-blue-400" /> Client&apos;s Name <span className="text-rose-400">*</span>
               </label>
               <input
                 type="text"
+                disabled={isReadOnly}
                 placeholder="e.g. ADNOC Gas Processing / Petrofac Emirates"
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-blue-500"
+                className="w-full bg-slate-900 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-blue-500 disabled:opacity-75"
               />
             </div>
 
             {/* 4. Location */}
             <div>
-              <label className="block text-slate-400 font-semibold mb-1 flex items-center gap-1">
-                <MapPin className="h-3 w-3 text-slate-400" /> Location:
+              <label className="block text-slate-300 font-semibold mb-1 flex items-center gap-1">
+                <MapPin className="h-3 w-3 text-blue-400" /> Location <span className="text-rose-400">*</span>
               </label>
               <input
                 type="text"
+                disabled={isReadOnly}
                 placeholder="e.g. Industrial Area 11"
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-blue-500"
+                className="w-full bg-slate-900 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-blue-500 disabled:opacity-75"
               />
             </div>
 
             {/* 5. Deadline & Priority */}
             <div>
               <label className="block text-slate-400 font-semibold mb-1 flex items-center gap-1">
-                <Clock className="h-3 w-3 text-slate-400" /> Deadline:
+                <Clock className="h-3 w-3 text-slate-400" /> Deadline (Optional):
               </label>
               <input
                 type="date"
+                disabled={isReadOnly}
                 value={deadline}
                 onChange={(e) => setDeadline(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-blue-500"
+                className="w-full bg-slate-900 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-blue-500 disabled:opacity-75"
               />
             </div>
           </div>
@@ -616,8 +655,9 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
                   <button
                     key={p}
                     type="button"
+                    disabled={isReadOnly}
                     onClick={() => setPriority(p)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition disabled:opacity-75 ${
                       isSelected
                         ? p === 'Normal'
                           ? 'bg-emerald-600 text-white shadow-md shadow-emerald-500/20'
@@ -641,15 +681,16 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-blue-400 uppercase tracking-wider flex items-center gap-1.5">
-                <Layers className="h-4 w-4" /> 1. Job Description
+                <Layers className="h-4 w-4" /> 1. Job Description <span className="text-rose-400">*</span>
               </h3>
             </div>
             <textarea
               rows={3}
+              disabled={isReadOnly}
               value={jobDescription}
               onChange={(e) => setJobDescription(e.target.value)}
-              placeholder="Detailed description of works, specifications, ASME / AWS standards, radiography testing, fabrication steps, and delivery criteria..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white focus:ring-1 focus:ring-blue-500 placeholder-slate-500"
+              placeholder="Detailed description of works, specifications, fabrication steps, and delivery criteria..."
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white focus:ring-1 focus:ring-blue-500 placeholder-slate-500 disabled:opacity-75"
             />
           </div>
 
@@ -657,15 +698,17 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-blue-400 uppercase tracking-wider flex items-center gap-1.5">
-                <Wrench className="h-4 w-4" /> 2. Materials Required
+                <Wrench className="h-4 w-4" /> 2. Materials Required <span className="text-[10px] font-normal text-slate-500 normal-case">(Optional — add now or later)</span>
               </h3>
-              <button
-                type="button"
-                onClick={addMaterialRow}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-bold transition"
-              >
-                <Plus className="h-3 w-3" /> Add Material
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={addMaterialRow}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-bold transition"
+                >
+                  <Plus className="h-3 w-3" /> Add Material
+                </button>
+              )}
             </div>
 
             <div className="rounded-xl border border-slate-800 overflow-hidden bg-slate-950/60">
@@ -759,15 +802,17 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-blue-400 uppercase tracking-wider flex items-center gap-1.5">
-                <Users className="h-4 w-4" /> 3. Manpower Required
+                <Users className="h-4 w-4" /> 3. Manpower Required <span className="text-[10px] font-normal text-slate-500 normal-case">(Optional — add now or later)</span>
               </h3>
-              <button
-                type="button"
-                onClick={addManpowerRow}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-bold transition"
-              >
-                <Plus className="h-3 w-3" /> Add Trade
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={addManpowerRow}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-bold transition"
+                >
+                  <Plus className="h-3 w-3" /> Add Trade
+                </button>
+              )}
             </div>
 
             <div className="rounded-xl border border-slate-800 overflow-hidden bg-slate-950/60">
@@ -878,15 +923,17 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-blue-400 uppercase tracking-wider flex items-center gap-1.5">
-                <Wrench className="h-4 w-4" /> 4. Equipment and Machinery Required
+                <Wrench className="h-4 w-4" /> 4. Equipment and Machinery Required <span className="text-[10px] font-normal text-slate-500 normal-case">(Optional — add now or later)</span>
               </h3>
-              <button
-                type="button"
-                onClick={addEquipmentRow}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-bold transition"
-              >
-                <Plus className="h-3 w-3" /> Add Equipment
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={addEquipmentRow}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-xs font-bold transition"
+                >
+                  <Plus className="h-3 w-3" /> Add Equipment
+                </button>
+              )}
             </div>
 
             <div className="rounded-xl border border-slate-800 overflow-hidden bg-slate-950/60">
@@ -1326,13 +1373,13 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
         {/* Modal Bottom Actions */}
         <div className="px-6 py-4 border-t border-slate-800 bg-slate-950/70 flex items-center justify-between gap-3 flex-shrink-0">
           <div className="text-xs text-slate-400 font-mono">
-            {mode === 'create' ? (
+            {currentMode === 'create' ? (
               <span>
                 Sequential assignment via <strong className="text-blue-400">backend mutex lock</strong>
               </span>
             ) : (
               <span>
-                Registered Record: <strong className="text-blue-400">{job?.job_number}</strong>
+                Registered Record: <strong className="text-blue-400">{job?.job_number || autoJobNumber}</strong>
               </span>
             )}
           </div>
@@ -1343,10 +1390,21 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
               onClick={onClose}
               className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition"
             >
-              Cancel
+              {currentMode === 'view' ? 'Close' : 'Cancel'}
             </button>
 
-            {mode === 'create' && (
+            {currentMode === 'view' && job?.job_id && (
+              <button
+                type="button"
+                onClick={() => setCurrentMode('edit')}
+                className="flex items-center gap-2 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-lg shadow-blue-500/25 transition"
+              >
+                <Edit3 className="h-4 w-4" />
+                <span>Edit Job Order</span>
+              </button>
+            )}
+
+            {(currentMode === 'create' || currentMode === 'edit') && (
               <button
                 type="button"
                 onClick={handleSubmit}
@@ -1356,12 +1414,16 @@ export const JobOrderModal: React.FC<JobOrderModalProps> = ({
                 {isSubmitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Assigning & Saving Job Order...</span>
+                    <span>{currentMode === 'edit' ? 'Saving Changes...' : 'Assigning & Saving Job Order...'}</span>
                   </>
                 ) : (
                   <>
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>Save & Assign Job Order #{autoJobNumber}</span>
+                    {currentMode === 'edit' ? <Save className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+                    <span>
+                      {currentMode === 'edit'
+                        ? `Save Changes to Job #${autoJobNumber}`
+                        : `Save & Assign Job Order #${autoJobNumber}`}
+                    </span>
                   </>
                 )}
               </button>

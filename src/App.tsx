@@ -44,8 +44,11 @@ import {
   ShoppingCart,
   Calculator,
   Banknote,
+  GitCompareArrows,
+  Edit3,
 } from 'lucide-react';
 import { JobOrderModal } from './components/jobs/JobOrderModal';
+import { EmployeeFormModal } from './components/hr/EmployeeFormModal';
 import { CEMCON_COMPANIES } from './components/hr/HRPrintableForms';
 import { exportJobOrderPdf } from './utils/corporatePdfGenerator';
 
@@ -54,6 +57,9 @@ const HRAdministrationModule = React.lazy(() =>
 );
 const JobEstimationModule = React.lazy(() =>
   import('./components/jobs/JobEstimationModule').then((m) => ({ default: m.JobEstimationModule }))
+);
+const JobComparisonModule = React.lazy(() =>
+  import('./components/jobs/JobComparisonModule').then((m) => ({ default: m.JobComparisonModule }))
 );
 const FinanceModule = React.lazy(() =>
   import('./components/finance/FinanceModule').then((m) => ({ default: m.FinanceModule }))
@@ -145,7 +151,7 @@ async function safeFetchJson<T = any>(url: string, init?: RequestInit, timeoutMs
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<
-    'overview' | 'departments' | 'attendance' | 'salary' | 'jobs' | 'estimations' | 'accounting' | 'procurement' | 'inventory' | 'approvals' | 'sheets' | 'tests' | 'migration'
+    'overview' | 'departments' | 'attendance' | 'salary' | 'jobs' | 'estimations' | 'job_comparison' | 'accounting' | 'procurement' | 'inventory' | 'approvals' | 'sheets' | 'tests' | 'migration'
   >('overview');
 
   const [session, setSession] = useState<SessionData | null>(null);
@@ -166,18 +172,7 @@ export default function App() {
   const [newDeptCode, setNewDeptCode] = useState('');
   const [deptViewMode, setDeptViewMode] = useState<'hr_suite' | 'org_chart'>('hr_suite');
   const [isCreatingEmp, setIsCreatingEmp] = useState(false);
-  const [newEmpNo, setNewEmpNo] = useState('');
-  const [newEmpName, setNewEmpName] = useState('');
-  const [newEmpDesignation, setNewEmpDesignation] = useState('');
-  const [newEmpDeptId, setNewEmpDeptId] = useState('');
-  const [newEmpEmail, setNewEmpEmail] = useState('');
-  const [newEmpPhone, setNewEmpPhone] = useState('');
-  const [newEmpPassportNo, setNewEmpPassportNo] = useState('');
-  const [newEmpPassportExpiry, setNewEmpPassportExpiry] = useState('');
-  const [newEmpPassportIssue, setNewEmpPassportIssue] = useState('');
-  const [newEmpNationality, setNewEmpNationality] = useState('');
-  const [newEmpPassportPlace, setNewEmpPassportPlace] = useState('');
-  const [newEmpStatus, setNewEmpStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
+  const [editingEmp, setEditingEmp] = useState<any | null>(null);
   const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
 
   // Notifications & Reminders
@@ -188,7 +183,7 @@ export default function App() {
   const [jobs, setJobs] = useState<any[]>([]);
   const [customers, setCustomers] = useState<any[]>([]);
   const [isJobModalOpen, setIsJobModalOpen] = useState(false);
-  const [jobModalMode, setJobModalMode] = useState<'create' | 'view'>('create');
+  const [jobModalMode, setJobModalMode] = useState<'create' | 'edit' | 'view'>('create');
   const [selectedJobRecord, setSelectedJobRecord] = useState<any | null>(null);
   const [isCreatingJob, setIsCreatingJob] = useState(false);
   const [newJobTitle, setNewJobTitle] = useState('');
@@ -730,58 +725,6 @@ export default function App() {
     }
   };
 
-  const handleCreateEmployee = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newEmpNo || !newEmpName || !newEmpDesignation || !newEmpDeptId || !newEmpEmail) return;
-    try {
-      const res = await fetch('/api/employees', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          employee_no: newEmpNo.trim().toUpperCase(),
-          full_name: newEmpName.trim(),
-          designation: newEmpDesignation.trim(),
-          department_id: newEmpDeptId,
-          email: newEmpEmail.trim(),
-          phone: newEmpPhone.trim(),
-          status: newEmpStatus,
-          joining_date: new Date().toISOString().split('T')[0],
-          passport_no: newEmpPassportNo.trim().toUpperCase(),
-          passport_expiry_date: newEmpPassportExpiry || null,
-          passport_issue_date: newEmpPassportIssue || null,
-          passport_country: newEmpNationality.trim(),
-          passport_place_of_issue: newEmpPassportPlace.trim(),
-          nationality: newEmpNationality.trim(),
-        }),
-      });
-      if (res.ok) {
-        const createdEmp = await res.json().catch(() => null);
-        if (createdEmp && createdEmp.employee_id) {
-          setEmployees((prev) => [createdEmp, ...prev.filter((emp) => emp.employee_id !== createdEmp.employee_id)]);
-        }
-        setIsCreatingEmp(false);
-        setNewEmpNo('');
-        setNewEmpName('');
-        setNewEmpDesignation('');
-        setNewEmpDeptId('');
-        setNewEmpEmail('');
-        setNewEmpPhone('');
-        setNewEmpPassportNo('');
-        setNewEmpPassportExpiry('');
-        setNewEmpPassportIssue('');
-        setNewEmpNationality('');
-        setNewEmpPassportPlace('');
-        setNewEmpStatus('ACTIVE');
-        setRefreshTrigger((prev) => prev + 1);
-      } else {
-        const errMsg = await safeExtractError(res, 'Failed to create employee');
-        alert(`Employee Error: ${errMsg}`);
-      }
-    } catch (err: any) {
-      alert(`Error creating employee: ${err.message}`);
-    }
-  };
-
   const handleUpdateEmployeeStatus = async (employeeId: string, newStatus: string) => {
     try {
       setStatusUpdatingId(employeeId);
@@ -859,7 +802,8 @@ export default function App() {
             { id: 'attendance', label: 'Workforce Attendance (30 Days)', icon: Clock, badge: 'P / A / V' },
             { id: 'salary', label: 'Salary & Payroll Module', icon: Banknote, badge: 'Auto-Calculated' },
             { id: 'jobs', label: 'Job Numbering Engine', icon: Briefcase, badge: jobs.length },
-            { id: 'estimations', label: 'Job Estimation', icon: Calculator, badge: 'Costing' },
+            { id: 'estimations', label: 'Job Costing', icon: Calculator, badge: 'Actual' },
+            { id: 'job_comparison', label: 'Job Comparison', icon: GitCompareArrows, badge: 'Order vs Cost' },
             { id: 'accounting', label: 'Accounts & Finance', icon: ArrowRightLeft, badge: '18 Modules' },
             { id: 'procurement', label: 'Procurement Department', icon: ShoppingCart, badge: '8 Operations' },
             { id: 'inventory', label: 'Inventory & Stock Projection', icon: Layers },
@@ -1323,7 +1267,10 @@ export default function App() {
                     <Plus className="h-3.5 w-3.5" /> Add Department
                   </button>
                   <button
-                    onClick={() => setIsCreatingEmp(true)}
+                    onClick={() => {
+                      setEditingEmp(null);
+                      setIsCreatingEmp(true);
+                    }}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
                   >
                     <UserCheck className="h-3.5 w-3.5" /> Register Personnel
@@ -1643,10 +1590,12 @@ export default function App() {
                             <th className="py-3 px-4 font-semibold">Passport Details</th>
                             <th className="py-3 px-4 font-semibold">Designation</th>
                             <th className="py-3 px-4 font-semibold">Department</th>
+                            <th className="py-3 px-4 font-semibold text-right">Monthly Salary (AED)</th>
                             <th className="py-3 px-4 font-semibold">Contact Email</th>
                             <th className="py-3 px-4 font-semibold">Phone</th>
                             <th className="py-3 px-4 font-semibold">Status (Active / Inactive)</th>
                             <th className="py-3 px-4 font-semibold">Joining Date</th>
+                            <th className="py-3 px-4 font-semibold text-right">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/80">
@@ -1711,6 +1660,11 @@ export default function App() {
                                       {dept ? dept.name : emp.department_id}
                                     </span>
                                   </td>
+                                  <td className="py-3 px-4 text-right font-mono text-emerald-400 font-semibold">
+                                    {Number(emp.base_salary || 0) > 0
+                                      ? `AED ${Number(emp.base_salary).toLocaleString()}`
+                                      : <span className="text-slate-500 font-normal">—</span>}
+                                  </td>
                                   <td className="py-3 px-4 font-mono text-[11px] text-slate-400">
                                     <a href={`mailto:${emp.email}`} className="hover:text-blue-400 flex items-center gap-1">
                                       <Mail className="h-3 w-3 text-slate-500" /> {emp.email}
@@ -1754,6 +1708,19 @@ export default function App() {
                                     </div>
                                   </td>
                                   <td className="py-3 px-4 font-mono text-[11px] text-slate-400">{emp.joining_date}</td>
+                                  <td className="py-3 px-4 text-right">
+                                    <button
+                                      onClick={() => {
+                                        setEditingEmp(emp);
+                                        setIsCreatingEmp(false);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-blue-300 border border-slate-700 text-[11px] font-medium transition"
+                                      title="Edit Employee Information & Salary"
+                                    >
+                                      <Edit3 className="h-3 w-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                  </td>
                                 </tr>
                               );
                             })}
@@ -1817,190 +1784,29 @@ export default function App() {
                 </div>
               )}
 
-              {/* MODAL: REGISTER PERSONNEL */}
-              {isCreatingEmp && (
-                <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                  <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
-                    <h3 className="text-base font-bold text-white mb-2 flex items-center gap-2">
-                      <UserCheck className="h-4 w-4 text-indigo-400" /> Register Employee / Personnel
-                    </h3>
-                    <p className="text-xs text-slate-400 mb-4">
-                      Appends a new employee master record with passport compliance data into the Employees database tab.
-                    </p>
-                    <form onSubmit={handleCreateEmployee} className="space-y-3.5">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <label className="block text-xs font-medium text-slate-300 mb-1">Employee Number *</label>
-                          <input
-                            type="text"
-                            required
-                            placeholder="e.g. EMP-1010"
-                            value={newEmpNo}
-                            onChange={(e) => setNewEmpNo(e.target.value)}
-                            className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs font-mono uppercase"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-slate-300 mb-1">Department *</label>
-                          <select
-                            required
-                            value={newEmpDeptId}
-                            onChange={(e) => setNewEmpDeptId(e.target.value)}
-                            className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
-                          >
-                            <option value="">Select Department...</option>
-                            {departments.map((d) => (
-                              <option key={d.department_id} value={d.department_id}>
-                                {d.name} ({d.code})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-slate-300 mb-1">Status *</label>
-                          <select
-                            value={newEmpStatus}
-                            onChange={(e) => setNewEmpStatus(e.target.value as any)}
-                            className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs font-semibold"
-                          >
-                            <option value="ACTIVE" className="text-emerald-400 font-bold">Active</option>
-                            <option value="INACTIVE" className="text-rose-400 font-bold">Inactive</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-medium text-slate-300 mb-1">Full Legal Name *</label>
-                          <input
-                            type="text"
-                            required
-                            placeholder="e.g. Mohammed Al-Falasi"
-                            value={newEmpName}
-                            onChange={(e) => setNewEmpName(e.target.value)}
-                            className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-slate-300 mb-1">Designation / Role *</label>
-                          <input
-                            type="text"
-                            required
-                            placeholder="e.g. Senior Welding Inspector"
-                            value={newEmpDesignation}
-                            onChange={(e) => setNewEmpDesignation(e.target.value)}
-                            className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-medium text-slate-300 mb-1">Official Email *</label>
-                          <input
-                            type="email"
-                            required
-                            placeholder="name@cemcon.ae"
-                            value={newEmpEmail}
-                            onChange={(e) => setNewEmpEmail(e.target.value)}
-                            className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-medium text-slate-300 mb-1">Phone Number</label>
-                          <input
-                            type="text"
-                            placeholder="+971-4-884-0110"
-                            value={newEmpPhone}
-                            onChange={(e) => setNewEmpPhone(e.target.value)}
-                            className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-xs font-mono"
-                          />
-                        </div>
-                      </div>
-
-                      {/* PASSPORT DETAILS COMPLIANCE BOX */}
-                      <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
-                        <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
-                          <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> Passport Identification Details
-                          </span>
-                          <span className="text-[10px] text-emerald-400 font-mono">HR Verified</span>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-300 mb-1">Passport Number</label>
-                            <input
-                              type="text"
-                              placeholder="e.g. A98765432"
-                              value={newEmpPassportNo}
-                              onChange={(e) => setNewEmpPassportNo(e.target.value)}
-                              className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-1.5 text-xs font-mono uppercase focus:ring-1 focus:ring-emerald-500"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-300 mb-1">Nationality / Country</label>
-                            <input
-                              type="text"
-                              placeholder="e.g. Pakistan, India, UAE..."
-                              value={newEmpNationality}
-                              onChange={(e) => setNewEmpNationality(e.target.value)}
-                              className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-1.5 text-xs focus:ring-1 focus:ring-emerald-500"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-300 mb-1">Passport Expiry Date</label>
-                            <input
-                              type="date"
-                              value={newEmpPassportExpiry}
-                              onChange={(e) => setNewEmpPassportExpiry(e.target.value)}
-                              className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 text-xs font-mono focus:ring-1 focus:ring-emerald-500"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-300 mb-1">Passport Issue Date</label>
-                            <input
-                              type="date"
-                              value={newEmpPassportIssue}
-                              onChange={(e) => setNewEmpPassportIssue(e.target.value)}
-                              className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 text-xs font-mono focus:ring-1 focus:ring-emerald-500"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-300 mb-1">Place of Issue</label>
-                            <input
-                              type="text"
-                              placeholder="e.g. Dubai"
-                              value={newEmpPassportPlace}
-                              onChange={(e) => setNewEmpPassportPlace(e.target.value)}
-                              className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg px-2.5 py-1.5 text-xs focus:ring-1 focus:ring-emerald-500"
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
-                        <button
-                          type="button"
-                          onClick={() => setIsCreatingEmp(false)}
-                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
-                        >
-                          Register Personnel
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                </div>
-              )}
+              {/* MODAL: REGISTER OR EDIT PERSONNEL WITH SALARY SETUP */}
+              <EmployeeFormModal
+                isOpen={isCreatingEmp || !!editingEmp}
+                mode={editingEmp ? 'edit' : 'create'}
+                employee={editingEmp}
+                departments={departments}
+                onClose={() => {
+                  setIsCreatingEmp(false);
+                  setEditingEmp(null);
+                }}
+                onSaved={(savedEmp, savedMode) => {
+                  if (savedEmp?.employee_id) {
+                    if (savedMode === 'create') {
+                      setEmployees((prev) => [savedEmp, ...prev.filter((emp) => emp.employee_id !== savedEmp.employee_id)]);
+                    } else {
+                      setEmployees((prev) => prev.map((emp) => (emp.employee_id === savedEmp.employee_id ? savedEmp : emp)));
+                    }
+                  }
+                  setIsCreatingEmp(false);
+                  setEditingEmp(null);
+                  setRefreshTrigger((prev) => prev + 1);
+                }}
+              />
             </div>
           )}
 
@@ -2070,10 +1876,18 @@ export default function App() {
                   <button
                     onClick={() => setActiveTab('estimations')}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-xs font-semibold transition"
-                    title="Open Job Cost Estimation Suite"
+                    title="Open Actual Job Costing Suite"
                   >
                     <Calculator className="h-3.5 w-3.5" />
-                    <span>Job Estimations</span>
+                    <span>Job Costing</span>
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('job_comparison')}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 text-xs font-semibold transition"
+                    title="Compare Job Orders vs Actual Job Costs"
+                  >
+                    <GitCompareArrows className="h-3.5 w-3.5" />
+                    <span>Job Comparison</span>
                   </button>
                   <button
                     onClick={() => {
@@ -2202,6 +2016,18 @@ export default function App() {
                                 <button
                                   onClick={() => {
                                     setSelectedJobRecord(j);
+                                    setJobModalMode('edit');
+                                    setIsJobModalOpen(true);
+                                  }}
+                                  className="flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-400 hover:text-emerald-300 text-[11px] font-medium transition"
+                                  title="Edit Job Order Details & Cost Breakdown"
+                                >
+                                  <Edit3 className="h-3 w-3" />
+                                  <span>Edit</span>
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setSelectedJobRecord(j);
                                     setJobModalMode('view');
                                     setIsJobModalOpen(true);
                                   }}
@@ -2247,34 +2073,12 @@ export default function App() {
                   </table>
                 </div>
               </div>
-
-              {/* Official Controlled Job Order Modal (Create, Edit, View, Print & PDF) */}
-              {isJobModalOpen && (
-                <JobOrderModal
-                  mode={jobModalMode}
-                  job={selectedJobRecord}
-                  activeCompany={
-                    CEMCON_COMPANIES.find(
-                      (c) => c.code === session?.company?.company_code || c.name === session?.company?.company_name
-                    ) || CEMCON_COMPANIES[0]
-                  }
-                  tenantName={session?.tenant?.tenant_name || 'CEMCON Group Holding'}
-                  onClose={() => setIsJobModalOpen(false)}
-                  onJobCreated={(newJob) => {
-                    if (newJob && newJob.job_id) {
-                      setJobs((prev) => [newJob, ...prev.filter((j) => j.job_id !== newJob.job_id)]);
-                    }
-                    setIsJobModalOpen(false);
-                    setRefreshTrigger((prev) => prev + 1);
-                  }}
-                />
-              )}
             </div>
           )}
 
-          {/* VIEW 2B: JOB ESTIMATION SUITE (5-SECTION COSTING) */}
+          {/* VIEW 2B: JOB COSTING SUITE (ACTUAL FIGURES) */}
           {activeTab === 'estimations' && (
-            <Suspense fallback={<div className="p-8 text-xs text-slate-400">Loading Job Estimation Suite...</div>}>
+            <Suspense fallback={<div className="p-8 text-xs text-slate-400">Loading Job Costing Suite...</div>}>
               <JobEstimationModule
                 key={`est-${session?.company?.company_id || 'default'}`}
                 activeCompany={
@@ -2285,8 +2089,53 @@ export default function App() {
                 tenantName={session?.tenant?.tenant_name || 'CEMCON Group Holding'}
                 userRole={session?.session?.roleCode}
                 onOpenJobNumbering={() => setActiveTab('jobs')}
+                onOpenComparison={() => setActiveTab('job_comparison')}
               />
             </Suspense>
+          )}
+
+          {/* VIEW 2C: JOB COMPARISON (JOB ORDER VS ACTUAL JOB COST) */}
+          {activeTab === 'job_comparison' && (
+            <Suspense fallback={<div className="p-8 text-xs text-slate-400">Loading Job Comparison Module...</div>}>
+              <JobComparisonModule
+                key={`cmp-${session?.company?.company_id || 'default'}`}
+                activeCompany={
+                  CEMCON_COMPANIES.find(
+                    (c) => c.code === session?.company?.company_code || c.name === session?.company?.company_name
+                  ) || CEMCON_COMPANIES[0]
+                }
+                tenantName={session?.tenant?.tenant_name || 'CEMCON Group Holding'}
+                onOpenJobs={() => setActiveTab('jobs')}
+                onOpenJobCosting={() => setActiveTab('estimations')}
+                onEditJob={(job) => {
+                  setSelectedJobRecord(job);
+                  setJobModalMode('edit');
+                  setIsJobModalOpen(true);
+                }}
+              />
+            </Suspense>
+          )}
+
+          {/* Official Controlled Job Order Modal (Accessible from Job Orders & Job Comparison) */}
+          {isJobModalOpen && (
+            <JobOrderModal
+              mode={jobModalMode}
+              job={selectedJobRecord}
+              activeCompany={
+                CEMCON_COMPANIES.find(
+                  (c) => c.code === session?.company?.company_code || c.name === session?.company?.company_name
+                ) || CEMCON_COMPANIES[0]
+              }
+              tenantName={session?.tenant?.tenant_name || 'CEMCON Group Holding'}
+              onClose={() => setIsJobModalOpen(false)}
+              onJobCreated={(newJob) => {
+                if (newJob && newJob.job_id) {
+                  setJobs((prev) => [newJob, ...prev.filter((j) => j.job_id !== newJob.job_id)]);
+                }
+                setIsJobModalOpen(false);
+                setRefreshTrigger((prev) => prev + 1);
+              }}
+            />
           )}
 
           {/* VIEW 3: ACCOUNTS & FINANCE DEPARTMENT (18-MODULE SUITE) */}

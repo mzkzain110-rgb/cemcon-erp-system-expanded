@@ -35,6 +35,7 @@ interface JobEstimationModuleProps {
   tenantName: string;
   userRole?: string;
   onOpenJobNumbering?: () => void;
+  onOpenComparison?: () => void;
 }
 
 export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
@@ -42,6 +43,7 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
   tenantName,
   userRole,
   onOpenJobNumbering,
+  onOpenComparison,
 }) => {
   const [estimations, setEstimations] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -149,15 +151,15 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
     }, 200);
   };
 
-  // Delete Estimation Handler
+  // Delete Job Costing Handler
   const handleDelete = async (id: string, estNo: string) => {
-    if (!window.confirm(`Are you sure you want to delete estimation ${estNo}? This action cannot be undone.`)) {
+    if (!window.confirm(`Are you sure you want to delete job costing record ${estNo}? This action cannot be undone.`)) {
       return;
     }
     try {
       const res = await fetch(`/api/estimations/${id}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Failed to delete estimation');
-      showToast(`Estimation ${estNo} deleted.`);
+      if (!res.ok) throw new Error('Failed to delete job costing record');
+      showToast(`Job costing record ${estNo} deleted.`);
       setRefreshTrigger((prev) => prev + 1);
     } catch (err: any) {
       alert(`Delete error: ${err.message}`);
@@ -181,15 +183,15 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
             <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30 uppercase tracking-wider">
               {activeCompany.name}
             </span>
-            <span className="text-[10px] font-mono text-slate-400">Design & Cost Estimation Suite</span>
+            <span className="text-[10px] font-mono text-slate-400">Actual Job Cost Ledger</span>
           </div>
           <h1 className="text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
-            <Calculator className="h-6 w-6 text-blue-400" /> Job Cost Estimation
+            <Calculator className="h-6 w-6 text-blue-400" /> Job Costing (Actual Figures)
           </h1>
           <p className="text-xs text-slate-400 mt-1 max-w-3xl">
-            Multi-tier analytical job costing covering direct <strong className="text-slate-200">Labour Manhours</strong>,{' '}
-            <strong className="text-slate-200">Material Cost</strong>, <strong className="text-slate-200">Sub Contractor Expenses</strong>, and{' '}
-            <strong className="text-slate-200">Misc Expenses</strong> with real-time gross margin and vector PDF export.
+            Record actual incurred costs across <strong className="text-slate-200">Labour</strong>,{' '}
+            <strong className="text-slate-200">Materials</strong>, <strong className="text-slate-200">Subcontractors</strong>, and{' '}
+            <strong className="text-slate-200">Miscellaneous Expenses</strong> for exact job profitability tracking.
           </p>
         </div>
 
@@ -198,10 +200,21 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
             <button
               onClick={onOpenJobNumbering}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium border border-slate-700 transition"
-              title="Switch to Job Numbering"
+              title="Switch to Job Orders"
             >
               <Briefcase className="h-3.5 w-3.5 text-blue-400" />
-              <span>Job Sequences</span>
+              <span>Job Orders</span>
+            </button>
+          )}
+
+          {onOpenComparison && (
+            <button
+              onClick={onOpenComparison}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 text-xs font-medium border border-slate-700 transition"
+              title="Compare Job Order vs Actual Job Cost"
+            >
+              <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Job Comparison</span>
             </button>
           )}
 
@@ -209,7 +222,7 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
             onClick={() => setRefreshTrigger((p) => p + 1)}
             disabled={loading}
             className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition"
-            title="Refresh Estimations"
+            title="Refresh Job Costing"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -222,7 +235,7 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
             className="flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-lg shadow-blue-500/20 transition"
           >
             <Plus className="h-4 w-4" />
-            <span>New Job Estimation</span>
+            <span>New Actual Job Cost</span>
           </button>
         </div>
       </div>
@@ -231,51 +244,51 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="bg-slate-900/90 border border-slate-800 p-4 rounded-xl relative overflow-hidden">
           <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between mb-1">
-            <span>Total Estimated Cost</span>
+            <span>Total Actual Cost</span>
             <Calculator className="h-3.5 w-3.5 text-blue-400" />
           </div>
           <div className="text-xl font-black text-white font-mono">
             AED {(stats?.totalJobCost || 0).toLocaleString()}
           </div>
           <div className="text-[10px] text-blue-400/90 mt-1 flex items-center gap-1">
-            <span>Across {stats?.totalCount || estimations.length} registered job estimates</span>
+            <span>Across {stats?.totalCount || estimations.length} job costing records</span>
           </div>
         </div>
 
         <div className="bg-slate-900/90 border border-slate-800 p-4 rounded-xl relative overflow-hidden">
           <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between mb-1">
-            <span>Total Contract Target</span>
+            <span>Actual Invoiced Value</span>
             <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
           </div>
           <div className="text-xl font-black text-emerald-400 font-mono">
             AED {(stats?.totalSellingPrice || 0).toLocaleString()}
           </div>
           <div className="text-[10px] text-emerald-400/80 mt-1 font-mono">
-            Projected Profit: AED {(stats?.totalGrossProfit || 0).toLocaleString()}
+            Actual Profit: AED {(stats?.totalGrossProfit || 0).toLocaleString()}
           </div>
         </div>
 
         <div className="bg-slate-900/90 border border-slate-800 p-4 rounded-xl relative overflow-hidden">
           <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between mb-1">
-            <span>Avg Gross Margin</span>
+            <span>Actual Gross Margin</span>
             <PieChart className="h-3.5 w-3.5 text-amber-400" />
           </div>
           <div className="text-xl font-black text-amber-400 font-mono">
             {stats?.avgMarginPercent !== undefined ? stats.avgMarginPercent : 0}%
           </div>
-          <div className="text-[10px] text-slate-400 mt-1">Target benchmark: &gt; 22.0%</div>
+          <div className="text-[10px] text-slate-400 mt-1">Realized on actual cost</div>
         </div>
 
         <div className="bg-slate-900/90 border border-slate-800 p-4 rounded-xl relative overflow-hidden">
           <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between mb-1">
-            <span>Budgeted Manhours</span>
+            <span>Actual Manhours</span>
             <Users className="h-3.5 w-3.5 text-purple-400" />
           </div>
           <div className="text-xl font-black text-purple-300 font-mono">
             {(stats?.totalManhours || 0).toLocaleString()} <span className="text-xs font-normal">Hrs</span>
           </div>
           <div className="text-[10px] text-purple-400/80 mt-1">
-            Direct shop floor & site crafts
+            Logged workshop &amp; site crafts
           </div>
         </div>
       </div>
@@ -287,7 +300,7 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
             <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Search by Job #, Estimate #, Project or Client..."
+              placeholder="Search by Job #, Cost Ref #, Project or Client..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 text-xs"
@@ -311,23 +324,23 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
         </div>
 
         <div className="text-slate-400 text-xs flex items-center gap-3">
-          <span>Showing <strong className="text-white">{filteredEstimations.length}</strong> estimations</span>
+          <span>Showing <strong className="text-white">{filteredEstimations.length}</strong> job costing records</span>
         </div>
       </div>
 
-      {/* Estimations Table */}
+      {/* Actual Job Costing Table */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xl">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400 font-semibold uppercase tracking-wider text-[11px]">
-                <th className="py-3 px-4">Est. Number</th>
+                <th className="py-3 px-4">Cost Ref</th>
                 <th className="py-3 px-4">Job Reference</th>
                 <th className="py-3 px-4">Project & Client</th>
-                <th className="py-3 px-4 text-right">Job Cost</th>
+                <th className="py-3 px-4 text-right">Actual Cost</th>
                 <th className="py-3 px-4 text-center">Cost Distribution</th>
                 <th className="py-3 px-4 text-center">Manhours</th>
-                <th className="py-3 px-4 text-right">Selling Price</th>
+                <th className="py-3 px-4 text-right">Contract / Invoiced</th>
                 <th className="py-3 px-4 text-center">Margin %</th>
                 <th className="py-3 px-4 text-center">Status</th>
                 <th className="py-3 px-4 text-right">Actions</th>
@@ -338,13 +351,13 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
                 <tr>
                   <td colSpan={10} className="py-12 text-center text-slate-400">
                     <RefreshCw className="h-6 w-6 animate-spin mx-auto mb-2 text-blue-400" />
-                    Loading job cost estimations...
+                    Loading actual job costing records...
                   </td>
                 </tr>
               ) : filteredEstimations.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="py-12 text-center text-slate-400">
-                    No job estimations found. Click "New Job Estimation" to create one.
+                    No job costing records found. Click &quot;New Actual Job Cost&quot; to record actual job expenses.
                   </td>
                 </tr>
               ) : (
@@ -547,25 +560,25 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
                 </h3>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 uppercase font-semibold">Total Job Cost</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-semibold">Total Actual Cost</div>
                     <div className="text-base font-bold text-white font-mono mt-1">
                       {selectedEstimation.currency || 'AED'} {Number(selectedEstimation.total_job_cost).toLocaleString()}
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 uppercase font-semibold">Target Selling Price</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-semibold">Invoiced / Contract Value</div>
                     <div className="text-base font-bold text-emerald-400 font-mono mt-1">
                       {selectedEstimation.currency || 'AED'} {Number(selectedEstimation.selling_price || selectedEstimation.contract_target_price || 0).toLocaleString()}
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 uppercase font-semibold">Estimated Gross Profit</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-semibold">Actual Gross Profit</div>
                     <div className="text-base font-bold text-white font-mono mt-1">
                       {selectedEstimation.currency || 'AED'} {Number(selectedEstimation.estimated_gross_profit || 0).toLocaleString()}
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 uppercase font-semibold">Markup Margin %</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-semibold">Actual Margin %</div>
                     <div className="text-base font-bold text-amber-400 font-mono mt-1">
                       {selectedEstimation.markup_margin_percent}%
                     </div>
@@ -773,9 +786,9 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
               <p className="text-[10px] text-gray-600">TRN: {activeCompany.trn} • Tel: {activeCompany.phone}</p>
             </div>
             <div className="text-right">
-              <h2 className="text-sm font-bold uppercase">JOB COST ESTIMATION</h2>
+              <h2 className="text-sm font-bold uppercase">ACTUAL JOB COSTING REPORT</h2>
               <p className="text-xs font-mono font-bold">REF: {selectedEstimation.estimation_no}</p>
-              <p className="text-[11px]">JOB NO: #{selectedEstimation.job_number} • REV: {selectedEstimation.revision || 'R0'}</p>
+              <p className="text-[11px]">JOB NO: #{selectedEstimation.job_number} • STAGE: {selectedEstimation.revision || 'ACTUAL'}</p>
               <p className="text-[11px]">DATE: {selectedEstimation.estimation_date}</p>
             </div>
           </div>
@@ -786,21 +799,21 @@ export const JobEstimationModule: React.FC<JobEstimationModuleProps> = ({
             <div><strong>Location:</strong> {selectedEstimation.location || 'Sharjah / Dubai Yard'}</div>
           </div>
 
-          {/* Section 1: Job Cost Summary */}
+          {/* Section 1: Actual Job Cost Summary */}
           <div className="mb-4">
-            <h3 className="font-bold text-xs uppercase bg-gray-200 px-2 py-1 border border-gray-400">1. Job Cost Summary & Profitability</h3>
+            <h3 className="font-bold text-xs uppercase bg-gray-200 px-2 py-1 border border-gray-400">1. Actual Job Cost Summary &amp; Profitability</h3>
             <table className="w-full text-xs border border-gray-300 mt-1 border-collapse">
               <tbody>
                 <tr className="border-b border-gray-300">
-                  <td className="p-1.5 font-bold w-1/4">Total Job Cost:</td>
+                  <td className="p-1.5 font-bold w-1/4">Total Actual Cost:</td>
                   <td className="p-1.5 font-mono font-bold w-1/4">{selectedEstimation.currency} {Number(selectedEstimation.total_job_cost).toLocaleString()}</td>
-                  <td className="p-1.5 font-bold w-1/4">Target Selling Price:</td>
+                  <td className="p-1.5 font-bold w-1/4">Invoiced / Contract Value:</td>
                   <td className="p-1.5 font-mono font-bold w-1/4">{selectedEstimation.currency} {Number(selectedEstimation.selling_price || selectedEstimation.contract_target_price || 0).toLocaleString()}</td>
                 </tr>
                 <tr>
-                  <td className="p-1.5 font-bold">Projected Profit:</td>
+                  <td className="p-1.5 font-bold">Actual Profit / Loss:</td>
                   <td className="p-1.5 font-mono">{selectedEstimation.currency} {Number(selectedEstimation.estimated_gross_profit || 0).toLocaleString()}</td>
-                  <td className="p-1.5 font-bold">Gross Margin:</td>
+                  <td className="p-1.5 font-bold">Actual Margin:</td>
                   <td className="p-1.5 font-mono font-bold">{selectedEstimation.markup_margin_percent}%</td>
                 </tr>
               </tbody>

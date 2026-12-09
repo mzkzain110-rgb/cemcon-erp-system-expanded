@@ -201,6 +201,12 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
         const headers = schema.columns.map((c) => c.name);
         if (remoteValues.length >= 1) {
           const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
+          const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
+          const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
+          const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
+          if (missingCols.length > 0) {
+            await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
+          }
           const records: Record<string, any>[] = [];
           for (let r = 1; r < remoteValues.length; r++) {
             const rowVals = remoteValues[r];
@@ -218,7 +224,7 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
             }
             records.push(this.coerceRowBySchema(tabName, rec));
           }
-          this.sheets.set(tabName, { headers, rows: records });
+          this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
           this.tabLastSyncedAt.set(tabName, Date.now());
         }
       } catch (err: any) {
@@ -542,6 +548,12 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
             const schema = this.getSchema(tabName);
             const headers = schema.columns.map((c) => c.name);
             const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
+            const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
+            const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
+            const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
+            if (missingCols.length > 0) {
+              await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
+            }
             const records: Record<string, any>[] = [];
             for (let r = 1; r < remoteValues.length; r++) {
               const rowVals = remoteValues[r];
@@ -557,7 +569,7 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
               }
               records.push(this.coerceRowBySchema(tabName, rec));
             }
-            this.sheets.set(tabName, { headers, rows: records });
+            this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
           }
         }
       }
@@ -619,6 +631,12 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
             const schema = this.getSchema(tabName);
             const headers = schema.columns.map((c) => c.name);
             const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
+            const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
+            const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
+            const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
+            if (missingCols.length > 0) {
+              await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
+            }
             const records: Record<string, any>[] = [];
             for (let r = 1; r < remoteValues.length; r++) {
               const rowVals = remoteValues[r];
@@ -634,7 +652,7 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
               }
               records.push(this.coerceRowBySchema(tabName, rec));
             }
-            this.sheets.set(tabName, { headers, rows: records });
+            this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
           }
         }
       }
