@@ -1315,6 +1315,11 @@ var GoogleSheetsServiceAccountClient = class {
     this.sheetsApi = null;
     this.authClient = null;
     this.initialized = false;
+    this.sheetIdCache = /* @__PURE__ */ new Map();
+    this.cachedSpreadsheetTitle = null;
+    this.quotaCooldownUntil = 0;
+    this.lastConnectionVerifiedAt = 0;
+    this.pendingConnectionTest = null;
     this.lastStatus = {
       isConfigured: false,
       projectId: null,
@@ -1389,6 +1394,55 @@ ${footer}
       privateKeyFormatValid: !!(privateKey && privateKey.includes("-----BEGIN") && privateKey.includes("PRIVATE KEY-----") && privateKey.includes("-----END"))
     };
   }
+  isQuotaCoolingDown() {
+    return Date.now() < this.quotaCooldownUntil;
+  }
+  isQuotaError(err) {
+    const code = err?.code || err?.status || err?.response?.status;
+    const msg = String(err?.message || err?.errors?.[0]?.message || "").toLowerCase();
+    return code === 429 || msg.includes("quota exceeded") || msg.includes("ratelimitexceeded") || msg.includes("userratelimitexceeded") || msg.includes("read requests");
+  }
+  async executeWithBackoff(opName, fn, options = {}) {
+    const maxRetries = options.maxRetries ?? 2;
+    const isRead = options.isRead ?? true;
+    if (isRead && this.isQuotaCoolingDown()) {
+      throw new Error(`Google Sheets read cooldown active (${Math.ceil((this.quotaCooldownUntil - Date.now()) / 1e3)}s remaining)`);
+    }
+    let attempt = 0;
+    while (true) {
+      try {
+        const res = await fn();
+        if (this.quotaCooldownUntil > 0 && Date.now() >= this.quotaCooldownUntil) {
+          this.quotaCooldownUntil = 0;
+        }
+        return res;
+      } catch (err) {
+        if (this.isQuotaError(err) && attempt < maxRetries) {
+          const delayMs = Math.min(8e3, 1100 * Math.pow(2, attempt) + Math.floor(Math.random() * 450));
+          console.warn(`[GoogleSheetsClient] Quota rate limit on ${opName} (attempt ${attempt + 1}/${maxRetries}), retrying in ${delayMs}ms...`);
+          attempt++;
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+        if (this.isQuotaError(err)) {
+          this.quotaCooldownUntil = Date.now() + 2e4;
+        }
+        throw err;
+      }
+    }
+  }
+  cacheSpreadsheetMetadata(spreadsheet) {
+    if (spreadsheet.properties?.title) {
+      this.cachedSpreadsheetTitle = spreadsheet.properties.title;
+    }
+    for (const s of spreadsheet.sheets || []) {
+      const title = s.properties?.title;
+      const gid = s.properties?.sheetId;
+      if (title && gid !== void 0 && gid !== null) {
+        this.sheetIdCache.set(title, gid);
+      }
+    }
+  }
   refreshAuth() {
     const rawJsonEnv = process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_CREDENTIALS;
     const jsonFromEnv = this.parseServiceAccountJson(rawJsonEnv);
@@ -1453,7 +1507,9 @@ ${footer}
         clientEmail,
         sheetId,
         liveStatus: "CONNECTED",
-        statusMessage: "Service Account configured. Ready to communicate with Google Sheets API.",
+        statusMessage: this.lastStatus.spreadsheetTitle ? `Live connected to Google Sheet "${this.lastStatus.spreadsheetTitle}". Read/Write access verified.` : "Service Account configured. Ready to communicate with Google Sheets API.",
+        spreadsheetTitle: this.lastStatus.spreadsheetTitle || this.cachedSpreadsheetTitle || void 0,
+        availableRemoteTabs: this.lastStatus.availableRemoteTabs,
         envCheck,
         lastChecked: (/* @__PURE__ */ new Date()).toISOString()
       };
@@ -1491,58 +1547,88 @@ ${footer}
     return this.initialized && this.sheetsApi !== null && !!this.extractSheetId(process.env.GOOGLE_SHEET_ID);
   }
   /**
-   * Tests connection to Google Sheets API and verifies permissions on the target spreadsheet
+   * Tests connection to Google Sheets API and verifies permissions on the target spreadsheet.
+   * Coalesces concurrent requests and honors recent verification cache to protect read quota.
    */
-  async testLiveConnection() {
+  async testLiveConnection(force = false) {
     if (!this.refreshAuth()) {
       return this.getStatus();
     }
-    const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || "";
-    try {
-      const response = await this.sheetsApi.spreadsheets.get({
-        spreadsheetId: sheetId
-      });
-      const spreadsheet = response.data;
-      const remoteTabs = (spreadsheet.sheets || []).map((s) => s.properties?.title || "").filter(Boolean);
-      const prev = this.lastStatus;
-      this.lastStatus = {
-        isConfigured: true,
-        projectId: prev.projectId || process.env.GOOGLE_PROJECT_ID?.trim().replace(/^["']|["']$/g, "") || null,
-        clientEmail: prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL?.trim().replace(/^["']|["']$/g, "") || null,
-        sheetId,
-        liveStatus: "CONNECTED",
-        statusMessage: `Live connected to Google Sheet "${spreadsheet.properties?.title || sheetId}". Read/Write access verified.`,
-        spreadsheetTitle: spreadsheet.properties?.title || "Compenia ERP Database",
-        availableRemoteTabs: remoteTabs,
-        envCheck: prev.envCheck,
-        lastChecked: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      return this.getStatus();
-    } catch (err) {
-      console.error("[GoogleSheetsClient] Connection test failed:", err.message);
-      let statusType = "ERROR";
-      let message = err.message;
-      const prev = this.lastStatus;
-      const emailDisplay = prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL || "your service account";
-      if (err.code === 403 || err.message?.includes("permission") || err.message?.includes("IAM")) {
-        statusType = "PERMISSION_DENIED";
-        message = `Permission Denied: Please share spreadsheet (${sheetId}) with "${emailDisplay}" as "Editor".`;
-      } else if (err.code === 404 || err.message?.includes("not found")) {
-        statusType = "SPREADSHEET_NOT_FOUND";
-        message = `Spreadsheet Not Found: Please verify that GOOGLE_SHEET_ID "${sheetId}" exists.`;
-      }
-      this.lastStatus = {
-        isConfigured: true,
-        projectId: prev.projectId || process.env.GOOGLE_PROJECT_ID?.trim().replace(/^["']|["']$/g, "") || null,
-        clientEmail: prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL?.trim().replace(/^["']|["']$/g, "") || null,
-        sheetId,
-        liveStatus: statusType,
-        statusMessage: message,
-        envCheck: prev.envCheck,
-        lastChecked: (/* @__PURE__ */ new Date()).toISOString()
-      };
+    if (!force && this.lastStatus.liveStatus === "CONNECTED" && Date.now() - this.lastConnectionVerifiedAt < 15e3) {
       return this.getStatus();
     }
+    if (this.pendingConnectionTest) {
+      return this.pendingConnectionTest;
+    }
+    const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || "";
+    this.pendingConnectionTest = (async () => {
+      try {
+        const response = await this.executeWithBackoff(
+          "testLiveConnection",
+          () => this.sheetsApi.spreadsheets.get({
+            spreadsheetId: sheetId,
+            fields: "properties.title,sheets.properties.title,sheets.properties.sheetId"
+          }),
+          { maxRetries: 2, isRead: true }
+        );
+        const spreadsheet = response.data;
+        this.cacheSpreadsheetMetadata(spreadsheet);
+        const remoteTabs = (spreadsheet.sheets || []).map((s) => s.properties?.title || "").filter(Boolean);
+        this.lastConnectionVerifiedAt = Date.now();
+        const prev = this.lastStatus;
+        this.lastStatus = {
+          isConfigured: true,
+          projectId: prev.projectId || process.env.GOOGLE_PROJECT_ID?.trim().replace(/^["']|["']$/g, "") || null,
+          clientEmail: prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL?.trim().replace(/^["']|["']$/g, "") || null,
+          sheetId,
+          liveStatus: "CONNECTED",
+          statusMessage: `Live connected to Google Sheet "${spreadsheet.properties?.title || sheetId}". Read/Write access verified.`,
+          spreadsheetTitle: spreadsheet.properties?.title || "Compenia ERP Database",
+          availableRemoteTabs: remoteTabs,
+          envCheck: prev.envCheck,
+          lastChecked: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        return this.getStatus();
+      } catch (err) {
+        console.error("[GoogleSheetsClient] Connection test failed:", err.message);
+        const prev = this.lastStatus;
+        const emailDisplay = prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL || "your service account";
+        if (this.isQuotaError(err)) {
+          this.lastStatus = {
+            ...prev,
+            isConfigured: true,
+            sheetId,
+            liveStatus: "CONNECTED",
+            statusMessage: `Credentials verified (Google Sheets API read quota cooling down for a few seconds \u2014 cached data active).`,
+            lastChecked: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          return this.getStatus();
+        }
+        let statusType = "ERROR";
+        let message = err.message;
+        if (err.code === 403 || err.message?.includes("permission") || err.message?.includes("IAM")) {
+          statusType = "PERMISSION_DENIED";
+          message = `Permission Denied: Please share spreadsheet (${sheetId}) with "${emailDisplay}" as "Editor".`;
+        } else if (err.code === 404 || err.message?.includes("not found")) {
+          statusType = "SPREADSHEET_NOT_FOUND";
+          message = `Spreadsheet Not Found: Please verify that GOOGLE_SHEET_ID "${sheetId}" exists.`;
+        }
+        this.lastStatus = {
+          isConfigured: true,
+          projectId: prev.projectId || process.env.GOOGLE_PROJECT_ID?.trim().replace(/^["']|["']$/g, "") || null,
+          clientEmail: prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL?.trim().replace(/^["']|["']$/g, "") || null,
+          sheetId,
+          liveStatus: statusType,
+          statusMessage: message,
+          envCheck: prev.envCheck,
+          lastChecked: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        return this.getStatus();
+      } finally {
+        this.pendingConnectionTest = null;
+      }
+    })();
+    return this.pendingConnectionTest;
   }
   safeTabRange(tabName, cellRange) {
     const escaped = tabName.replace(/'/g, "''");
@@ -1556,36 +1642,57 @@ ${footer}
     return val;
   }
   /**
-   * Ensure a specific tab exists remotely with its header row (used if a new tab was added to schema)
+   * Ensure a specific tab exists remotely with its header row (uses sheetIdCache to avoid redundant reads)
    */
   async ensureTabExists(tabName, headers) {
     if (!this.isLiveReady()) return false;
+    if (this.sheetIdCache.has(tabName)) return true;
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || "";
     try {
-      const meta = await this.sheetsApi.spreadsheets.get({ spreadsheetId: sheetId });
+      const meta = await this.executeWithBackoff(
+        `ensureTabExists(${tabName})`,
+        () => this.sheetsApi.spreadsheets.get({
+          spreadsheetId: sheetId,
+          fields: "properties.title,sheets.properties.title,sheets.properties.sheetId"
+        }),
+        { maxRetries: 2, isRead: true }
+      );
+      this.cacheSpreadsheetMetadata(meta.data);
       const exists = (meta.data.sheets || []).some((s) => s.properties?.title === tabName);
       if (!exists) {
-        await this.sheetsApi.spreadsheets.batchUpdate({
-          spreadsheetId: sheetId,
-          requestBody: {
-            requests: [
-              {
-                addSheet: {
-                  properties: {
-                    title: tabName,
-                    gridProperties: { frozenRowCount: 1 }
+        const addRes = await this.executeWithBackoff(
+          `addSheet(${tabName})`,
+          () => this.sheetsApi.spreadsheets.batchUpdate({
+            spreadsheetId: sheetId,
+            requestBody: {
+              requests: [
+                {
+                  addSheet: {
+                    properties: {
+                      title: tabName,
+                      gridProperties: { frozenRowCount: 1 }
+                    }
                   }
                 }
-              }
-            ]
-          }
-        });
-        await this.sheetsApi.spreadsheets.values.update({
-          spreadsheetId: sheetId,
-          range: this.safeTabRange(tabName, "A1"),
-          valueInputOption: "USER_ENTERED",
-          requestBody: { values: [headers] }
-        });
+              ]
+            }
+          }),
+          { maxRetries: 2, isRead: false }
+        );
+        const createdGid = addRes.data.replies?.[0]?.addSheet?.properties?.sheetId;
+        if (createdGid !== void 0 && createdGid !== null) {
+          this.sheetIdCache.set(tabName, createdGid);
+        }
+        await this.executeWithBackoff(
+          `seedHeaders(${tabName})`,
+          () => this.sheetsApi.spreadsheets.values.update({
+            spreadsheetId: sheetId,
+            range: this.safeTabRange(tabName, "A1"),
+            valueInputOption: "USER_ENTERED",
+            requestBody: { values: [headers] }
+          }),
+          { maxRetries: 2, isRead: false }
+        );
       }
       return true;
     } catch (err) {
@@ -1608,15 +1715,19 @@ ${footer}
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || "";
     const formattedRows = rowsValues.map((row) => row.map((v) => this.formatCellValue(v)));
     try {
-      await this.sheetsApi.spreadsheets.values.append({
-        spreadsheetId: sheetId,
-        range: this.safeTabRange(tabName, "A1"),
-        valueInputOption: "USER_ENTERED",
-        insertDataOption: "INSERT_ROWS",
-        requestBody: {
-          values: formattedRows
-        }
-      });
+      await this.executeWithBackoff(
+        `appendRowsBatch(${tabName})`,
+        () => this.sheetsApi.spreadsheets.values.append({
+          spreadsheetId: sheetId,
+          range: this.safeTabRange(tabName, "A1"),
+          valueInputOption: "USER_ENTERED",
+          insertDataOption: "INSERT_ROWS",
+          requestBody: {
+            values: formattedRows
+          }
+        }),
+        { maxRetries: 2, isRead: false }
+      );
       return true;
     } catch (err) {
       console.warn(`[GoogleSheetsClient] Initial append to ${tabName} failed (${err.message}), retrying...`);
@@ -1625,15 +1736,19 @@ ${footer}
         if (headersForFallback && err.message?.includes("Unable to parse range")) {
           await this.ensureTabExists(tabName, headersForFallback);
         }
-        await this.sheetsApi.spreadsheets.values.append({
-          spreadsheetId: sheetId,
-          range: this.safeTabRange(tabName, "A1"),
-          valueInputOption: "USER_ENTERED",
-          insertDataOption: "INSERT_ROWS",
-          requestBody: {
-            values: formattedRows
-          }
-        });
+        await this.executeWithBackoff(
+          `appendRowsBatchRetry(${tabName})`,
+          () => this.sheetsApi.spreadsheets.values.append({
+            spreadsheetId: sheetId,
+            range: this.safeTabRange(tabName, "A1"),
+            valueInputOption: "USER_ENTERED",
+            insertDataOption: "INSERT_ROWS",
+            requestBody: {
+              values: formattedRows
+            }
+          }),
+          { maxRetries: 2, isRead: false }
+        );
         return true;
       } catch (retryErr) {
         console.error(`[GoogleSheetsClient] Retry append to ${tabName} failed:`, retryErr.message);
@@ -1649,14 +1764,18 @@ ${footer}
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || "";
     try {
       const formatted = rowValues.map((v) => this.formatCellValue(v));
-      await this.sheetsApi.spreadsheets.values.update({
-        spreadsheetId: sheetId,
-        range: this.safeTabRange(tabName, `A${rowIndex}`),
-        valueInputOption: "USER_ENTERED",
-        requestBody: {
-          values: [formatted]
-        }
-      });
+      await this.executeWithBackoff(
+        `updateRow(${tabName}:${rowIndex})`,
+        () => this.sheetsApi.spreadsheets.values.update({
+          spreadsheetId: sheetId,
+          range: this.safeTabRange(tabName, `A${rowIndex}`),
+          valueInputOption: "USER_ENTERED",
+          requestBody: {
+            values: [formatted]
+          }
+        }),
+        { maxRetries: 2, isRead: false }
+      );
       return true;
     } catch (err) {
       console.warn(`[GoogleSheetsClient] Failed to update row in ${tabName}:`, err.message);
@@ -1664,32 +1783,47 @@ ${footer}
     }
   }
   /**
-   * Delete a specific row in Google Sheets
+   * Delete a specific row in Google Sheets (uses sheetIdCache to avoid extra spreadsheets.get reads)
    */
   async deleteRow(tabName, rowIndex) {
     if (!this.isLiveReady()) return false;
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || "";
     try {
-      const meta = await this.sheetsApi.spreadsheets.get({ spreadsheetId: sheetId });
-      const sheetObj = meta.data.sheets?.find((s) => s.properties?.title === tabName);
-      if (!sheetObj || sheetObj.properties?.sheetId === void 0) return false;
-      await this.sheetsApi.spreadsheets.batchUpdate({
-        spreadsheetId: sheetId,
-        requestBody: {
-          requests: [
-            {
-              deleteDimension: {
-                range: {
-                  sheetId: sheetObj.properties.sheetId,
-                  dimension: "ROWS",
-                  startIndex: rowIndex - 1,
-                  endIndex: rowIndex
+      let targetGid = this.sheetIdCache.get(tabName);
+      if (targetGid === void 0) {
+        const meta = await this.executeWithBackoff(
+          `deleteRowMeta(${tabName})`,
+          () => this.sheetsApi.spreadsheets.get({
+            spreadsheetId: sheetId,
+            fields: "properties.title,sheets.properties.title,sheets.properties.sheetId"
+          }),
+          { maxRetries: 2, isRead: true }
+        );
+        this.cacheSpreadsheetMetadata(meta.data);
+        targetGid = this.sheetIdCache.get(tabName);
+      }
+      if (targetGid === void 0) return false;
+      await this.executeWithBackoff(
+        `deleteRow(${tabName}:${rowIndex})`,
+        () => this.sheetsApi.spreadsheets.batchUpdate({
+          spreadsheetId: sheetId,
+          requestBody: {
+            requests: [
+              {
+                deleteDimension: {
+                  range: {
+                    sheetId: targetGid,
+                    dimension: "ROWS",
+                    startIndex: rowIndex - 1,
+                    endIndex: rowIndex
+                  }
                 }
               }
-            }
-          ]
-        }
-      });
+            ]
+          }
+        }),
+        { maxRetries: 2, isRead: false }
+      );
       return true;
     } catch (err) {
       console.warn(`[GoogleSheetsClient] Failed to delete row in ${tabName}:`, err.message);
@@ -1704,19 +1838,27 @@ ${footer}
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || "";
     try {
       await this.ensureTabExists(tabName, headers);
-      await this.sheetsApi.spreadsheets.values.clear({
-        spreadsheetId: sheetId,
-        range: this.safeTabRange(tabName, "A1:ZZ")
-      });
+      await this.executeWithBackoff(
+        `clearTab(${tabName})`,
+        () => this.sheetsApi.spreadsheets.values.clear({
+          spreadsheetId: sheetId,
+          range: this.safeTabRange(tabName, "A1:ZZ")
+        }),
+        { maxRetries: 2, isRead: false }
+      );
       const formattedRows = rowsValues.map((row) => row.map((v) => this.formatCellValue(v)));
-      await this.sheetsApi.spreadsheets.values.update({
-        spreadsheetId: sheetId,
-        range: this.safeTabRange(tabName, "A1"),
-        valueInputOption: "USER_ENTERED",
-        requestBody: {
-          values: [headers, ...formattedRows]
-        }
-      });
+      await this.executeWithBackoff(
+        `rewriteTab(${tabName})`,
+        () => this.sheetsApi.spreadsheets.values.update({
+          spreadsheetId: sheetId,
+          range: this.safeTabRange(tabName, "A1"),
+          valueInputOption: "USER_ENTERED",
+          requestBody: {
+            values: [headers, ...formattedRows]
+          }
+        }),
+        { maxRetries: 2, isRead: false }
+      );
       return true;
     } catch (err) {
       console.warn(`[GoogleSheetsClient] Failed to rewrite tab ${tabName}:`, err.message);
@@ -1724,16 +1866,20 @@ ${footer}
     }
   }
   /**
-   * Read raw values from a tab in Google Sheets
+   * Read raw values from a single tab in Google Sheets
    */
   async readTabValues(tabName) {
     if (!this.isLiveReady()) return null;
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || "";
     try {
-      const res = await this.sheetsApi.spreadsheets.values.get({
-        spreadsheetId: sheetId,
-        range: this.safeTabRange(tabName, "A1:ZZ")
-      });
+      const res = await this.executeWithBackoff(
+        `readTabValues(${tabName})`,
+        () => this.sheetsApi.spreadsheets.values.get({
+          spreadsheetId: sheetId,
+          range: this.safeTabRange(tabName, "A1:ZZ")
+        }),
+        { maxRetries: 2, isRead: true }
+      );
       return res.data.values || [];
     } catch (err) {
       console.warn(`[GoogleSheetsClient] Failed to read ${tabName}:`, err.message);
@@ -1741,38 +1887,45 @@ ${footer}
     }
   }
   /**
-   * Reads raw row values from all production tabs in batches
+   * Read multiple tabs in a SINGLE batchGet HTTP request (dramatically saves Google Sheets Read quota)
    */
-  async loadAllRemoteTabsData() {
+  async readMultipleTabsValues(tabNames) {
     const resultMap = /* @__PURE__ */ new Map();
-    if (!this.isLiveReady()) return resultMap;
+    if (!this.isLiveReady() || tabNames.length === 0) return resultMap;
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || "";
+    const uniqueTabs = Array.from(new Set(tabNames));
+    const chunkSize = 70;
     try {
-      const tabNames = Object.keys(ERP_TAB_SCHEMAS);
-      const chunkSize = 25;
-      for (let i = 0; i < tabNames.length; i += chunkSize) {
-        const chunk = tabNames.slice(i, i + chunkSize);
+      for (let i = 0; i < uniqueTabs.length; i += chunkSize) {
+        const chunk = uniqueTabs.slice(i, i + chunkSize);
         const ranges = chunk.map((t) => this.safeTabRange(t, "A1:ZZ"));
-        const res = await this.sheetsApi.spreadsheets.values.batchGet({
-          spreadsheetId: sheetId,
-          ranges
-        });
+        const res = await this.executeWithBackoff(
+          `batchGet(${chunk.length} tabs)`,
+          () => this.sheetsApi.spreadsheets.values.batchGet({
+            spreadsheetId: sheetId,
+            ranges
+          }),
+          { maxRetries: 2, isRead: true }
+        );
         const valueRanges = res.data.valueRanges || [];
         for (let j = 0; j < chunk.length; j++) {
-          const tabName = chunk[j];
-          const vr = valueRanges[j];
-          resultMap.set(tabName, vr?.values || []);
+          resultMap.set(chunk[j], valueRanges[j]?.values || []);
         }
       }
     } catch (err) {
-      console.warn("[GoogleSheetsClient] Error loading remote tabs in batch:", err.message);
+      console.warn(`[GoogleSheetsClient] Batch read failed (${uniqueTabs.length} tabs):`, err.message);
     }
     return resultMap;
   }
   /**
+   * Reads raw row values from all production tabs in a single consolidated batchGet call
+   */
+  async loadAllRemoteTabsData() {
+    return this.readMultipleTabsValues(Object.keys(ERP_TAB_SCHEMAS));
+  }
+  /**
    * Efficiently synchronizes all 69 Compenia ERP tabs with Google Sheets.
-   * If remote tabs already have data, it preserves and loads them into memory!
-   * If tabs are empty or missing, it creates and seeds them.
+   * Uses minimal Read calls (1 spreadsheets.get + 1 batchGet).
    */
   async initializeRemoteSpreadsheet(localDataMap) {
     if (!this.isLiveReady()) {
@@ -1788,7 +1941,16 @@ ${footer}
     let syncedRows = 0;
     try {
       console.log(`[GoogleSheetsSync] Fetching remote spreadsheet metadata for: ${sheetId}...`);
-      const meta = await this.sheetsApi.spreadsheets.get({ spreadsheetId: sheetId });
+      const meta = await this.executeWithBackoff(
+        "initializeRemoteSpreadsheet.get",
+        () => this.sheetsApi.spreadsheets.get({
+          spreadsheetId: sheetId,
+          fields: "properties.title,sheets.properties.title,sheets.properties.sheetId"
+        }),
+        { maxRetries: 2, isRead: true }
+      );
+      this.cacheSpreadsheetMetadata(meta.data);
+      this.lastConnectionVerifiedAt = Date.now();
       const remoteSheets = meta.data.sheets || [];
       const existingSheetTitles = new Set(remoteSheets.map((s) => s.properties?.title));
       const addSheetRequests = [];
@@ -1808,16 +1970,25 @@ ${footer}
       }
       if (addSheetRequests.length > 0) {
         console.log(`[GoogleSheetsSync] Creating ${addSheetRequests.length} missing tabs in batch...`);
-        const chunkSize = 30;
+        const chunkSize = 35;
         for (let i = 0; i < addSheetRequests.length; i += chunkSize) {
           const chunk = addSheetRequests.slice(i, i + chunkSize);
-          await this.sheetsApi.spreadsheets.batchUpdate({
-            spreadsheetId: sheetId,
-            requestBody: { requests: chunk }
-          });
+          const batchRes = await this.executeWithBackoff(
+            "initializeRemoteSpreadsheet.addSheets",
+            () => this.sheetsApi.spreadsheets.batchUpdate({
+              spreadsheetId: sheetId,
+              requestBody: { requests: chunk }
+            }),
+            { maxRetries: 2, isRead: false }
+          );
+          for (const reply of batchRes.data.replies || []) {
+            const p = reply.addSheet?.properties;
+            if (p?.title && p?.sheetId !== void 0 && p?.sheetId !== null) {
+              this.sheetIdCache.set(p.title, p.sheetId);
+            }
+          }
         }
         createdTabs = missingTabNames.length;
-        console.log(`[GoogleSheetsSync] Successfully created ${createdTabs} tabs in Google Sheets.`);
       }
       const defaultSheet1 = remoteSheets.find((s) => s.properties?.title === "Sheet1");
       if (defaultSheet1 && defaultSheet1.properties?.sheetId !== void 0 && (remoteSheets.length > 1 || createdTabs > 0)) {
@@ -1828,12 +1999,13 @@ ${footer}
               requests: [{ deleteSheet: { sheetId: defaultSheet1.properties.sheetId } }]
             }
           });
-          console.log("[GoogleSheetsSync] Cleaned up placeholder Sheet1.");
         } catch {
         }
       }
-      console.log(`[GoogleSheetsSync] Reading existing records from Google Sheet tabs...`);
       const remoteDataMap = await this.loadAllRemoteTabsData();
+      if (remoteDataMap.size === 0) {
+        throw new Error("Google Sheets batch read returned empty (possible read quota cooldown).");
+      }
       const valueRangesToSeed = [];
       for (const [tabName, schema] of Object.entries(ERP_TAB_SCHEMAS)) {
         const headers = schema.columns.map((c) => c.name);
@@ -1887,20 +2059,23 @@ ${footer}
         }
       }
       if (valueRangesToSeed.length > 0) {
-        console.log(`[GoogleSheetsSync] Seeding ${valueRangesToSeed.length} empty tabs in Google Sheets...`);
-        const valChunkSize = 20;
+        console.log(`[GoogleSheetsSync] Seeding ${valueRangesToSeed.length} empty/updated header tabs in Google Sheets...`);
+        const valChunkSize = 25;
         for (let i = 0; i < valueRangesToSeed.length; i += valChunkSize) {
           const chunk = valueRangesToSeed.slice(i, i + valChunkSize);
-          await this.sheetsApi.spreadsheets.values.batchUpdate({
-            spreadsheetId: sheetId,
-            requestBody: {
-              valueInputOption: "USER_ENTERED",
-              data: chunk
-            }
-          });
+          await this.executeWithBackoff(
+            "initializeRemoteSpreadsheet.seedValues",
+            () => this.sheetsApi.spreadsheets.values.batchUpdate({
+              spreadsheetId: sheetId,
+              requestBody: {
+                valueInputOption: "USER_ENTERED",
+                data: chunk
+              }
+            }),
+            { maxRetries: 2, isRead: false }
+          );
         }
       }
-      console.log(`[GoogleSheetsSync] All tabs verified. Total active records in system: ${syncedRows}`);
       const prev = this.lastStatus;
       this.lastStatus = {
         isConfigured: true,
@@ -1922,10 +2097,26 @@ ${footer}
       };
     } catch (err) {
       console.error("[GoogleSheetsSync] Failed to initialize spreadsheet:", err.message);
-      let statusType = "ERROR";
-      let message = err.message;
       const prev = this.lastStatus;
       const emailDisplay = prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL || "your service account";
+      if (this.isQuotaError(err)) {
+        this.lastStatus = {
+          ...prev,
+          isConfigured: true,
+          sheetId,
+          liveStatus: "CONNECTED",
+          statusMessage: "Credentials verified (using local cache while Google Sheets API read quota recovers).",
+          lastChecked: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        return {
+          success: false,
+          createdTabsCount: createdTabs,
+          syncedRowsCount: syncedRows,
+          message: "Google Sheets API read quota temporarily cooling down; serving cached snapshot."
+        };
+      }
+      let statusType = "ERROR";
+      let message = err.message;
       if (err.code === 403 || err.message?.includes("permission") || err.message?.includes("IAM")) {
         statusType = "PERMISSION_DENIED";
         message = `Permission Denied: Please share spreadsheet (${sheetId}) with "${emailDisplay}" as "Editor".`;
@@ -1974,6 +2165,15 @@ var InMemoryMutex = class {
     };
   }
 };
+var STATIC_CONFIG_TABS = /* @__PURE__ */ new Set([
+  "Tenants",
+  "Companies",
+  "Roles",
+  "Users",
+  "UserCompanies",
+  "ApprovalWorkflows",
+  "Warehouses"
+]);
 var GoogleSheetsStorageAdapter = class {
   constructor() {
     this.sheets = /* @__PURE__ */ new Map();
@@ -1982,8 +2182,14 @@ var GoogleSheetsStorageAdapter = class {
     this.initPromise = null;
     this.tabLastSyncedAt = /* @__PURE__ */ new Map();
     this.pendingTabSyncs = /* @__PURE__ */ new Map();
+    this.pendingBatchTabs = /* @__PURE__ */ new Set();
+    this.pendingBatchResolvers = [];
+    this.batchFlushTimer = null;
     this.snapshotPath = path.join(process.env.VERCEL ? "/tmp" : process.cwd(), ".compenia-erp-snapshot.json");
     this.initSchemas();
+  }
+  getTabTtlMs(tabName) {
+    return STATIC_CONFIG_TABS.has(tabName) ? 12e4 : 3e4;
   }
   initSchemas() {
     for (const [tabName, schema] of Object.entries(ERP_TAB_SCHEMAS)) {
@@ -2010,94 +2216,137 @@ var GoogleSheetsStorageAdapter = class {
     }
     return coerced;
   }
-  coerceAllLoadedSheets() {
+  coerceAllLoadedSheets(syncedAt = Date.now()) {
     for (const [tabName, sheet] of this.sheets.entries()) {
       sheet.rows = sheet.rows.map((r) => this.coerceRowBySchema(tabName, r));
-      this.tabLastSyncedAt.set(tabName, Date.now());
+      this.tabLastSyncedAt.set(tabName, syncedAt);
     }
   }
   saveLocalSnapshot() {
     try {
-      const dump = {};
+      const tabs = {};
       for (const [tabName, sheet] of this.sheets.entries()) {
-        dump[tabName] = sheet.rows;
+        tabs[tabName] = sheet.rows;
       }
-      fs.writeFileSync(this.snapshotPath, JSON.stringify(dump), "utf8");
+      fs.writeFileSync(
+        this.snapshotPath,
+        JSON.stringify({ syncedAt: Date.now(), tabs }),
+        "utf8"
+      );
     } catch (err) {
       console.warn("[StorageAdapter] Failed to write local snapshot:", err.message);
     }
   }
   loadLocalSnapshot() {
     try {
-      if (!fs.existsSync(this.snapshotPath)) return false;
+      if (!fs.existsSync(this.snapshotPath)) return { loaded: false, syncedAt: 0 };
       const raw = fs.readFileSync(this.snapshotPath, "utf8");
-      if (!raw) return false;
-      const dump = JSON.parse(raw);
-      for (const [tabName, rows] of Object.entries(dump)) {
+      if (!raw) return { loaded: false, syncedAt: 0 };
+      const parsed = JSON.parse(raw);
+      const isWrapped = parsed && typeof parsed === "object" && parsed.tabs && typeof parsed.tabs === "object";
+      const tabsDump = isWrapped ? parsed.tabs : parsed;
+      const syncedAt = isWrapped && typeof parsed.syncedAt === "number" ? parsed.syncedAt : 0;
+      for (const [tabName, rows] of Object.entries(tabsDump)) {
         const sheet = this.sheets.get(tabName);
         if (sheet && Array.isArray(rows)) {
           sheet.rows = rows.map((r) => this.coerceRowBySchema(tabName, r));
         }
       }
-      return true;
+      return { loaded: true, syncedAt };
     } catch (err) {
       console.warn("[StorageAdapter] Failed to load local snapshot:", err.message);
-      return false;
+      return { loaded: false, syncedAt: 0 };
+    }
+  }
+  async applyRemoteTabValues(tabName, remoteValues) {
+    if (!remoteValues) return;
+    const schema = this.getSchema(tabName);
+    const headers = schema.columns.map((c) => c.name);
+    if (remoteValues.length >= 1) {
+      const remoteHeaders = (remoteValues[0] || []).map((h) => String(h || "").trim());
+      const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
+      const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
+      const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
+      if (missingCols.length > 0 && googleSheetsClient.isLiveReady()) {
+        await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
+      }
+      const records = [];
+      for (let r = 1; r < remoteValues.length; r++) {
+        const rowVals = remoteValues[r];
+        if (!rowVals || rowVals.length === 0 || rowVals.every((v) => v === "" || v === void 0)) continue;
+        const rec = {};
+        for (let c = 0; c < remoteHeaders.length; c++) {
+          const colName = remoteHeaders[c];
+          if (colName) {
+            let cellVal = rowVals[c] !== void 0 ? rowVals[c] : "";
+            if (typeof cellVal === "string" && cellVal.startsWith("'")) {
+              cellVal = cellVal.slice(1);
+            }
+            rec[colName] = cellVal;
+          }
+        }
+        records.push(this.coerceRowBySchema(tabName, rec));
+      }
+      this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
+      this.tabLastSyncedAt.set(tabName, Date.now());
+    }
+  }
+  async flushBatchedTabSyncs() {
+    this.batchFlushTimer = null;
+    const tabsToFetch = Array.from(this.pendingBatchTabs);
+    const resolvers = [...this.pendingBatchResolvers];
+    this.pendingBatchTabs.clear();
+    this.pendingBatchResolvers = [];
+    if (tabsToFetch.length === 0) {
+      resolvers.forEach((r) => r.resolve());
+      return;
+    }
+    try {
+      if (!googleSheetsClient.isQuotaCoolingDown() && googleSheetsClient.isLiveReady()) {
+        const remoteMap = await googleSheetsClient.readMultipleTabsValues(tabsToFetch);
+        for (const tabName of tabsToFetch) {
+          const values = remoteMap.get(tabName);
+          if (values && values.length >= 1) {
+            const release = await this.acquireLock(`tab_${tabName}`);
+            try {
+              await this.applyRemoteTabValues(tabName, values);
+            } finally {
+              release();
+            }
+          }
+        }
+        if (remoteMap.size > 0) {
+          this.saveLocalSnapshot();
+        }
+      }
+    } catch (err) {
+      console.warn(`[StorageAdapter] Batched tab refresh failed:`, err.message);
+    } finally {
+      for (const tabName of tabsToFetch) {
+        this.pendingTabSyncs.delete(tabName);
+      }
+      resolvers.forEach((r) => r.resolve());
     }
   }
   async syncTabFromRemote(tabName, force = false) {
-    if (!googleSheetsClient.isLiveReady()) return;
+    if (!googleSheetsClient.isLiveReady() || googleSheetsClient.isQuotaCoolingDown()) return;
     const lastSync = this.tabLastSyncedAt.get(tabName) || 0;
-    if (!force && Date.now() - lastSync < 2500) return;
+    const ttl = this.getTabTtlMs(tabName);
+    if (!force && Date.now() - lastSync < ttl) return;
     const existingPromise = this.pendingTabSyncs.get(tabName);
     if (existingPromise) {
       await existingPromise;
       return;
     }
-    const promise = (async () => {
-      const release = await this.acquireLock(`tab_${tabName}`);
-      try {
-        const refreshedSync = this.tabLastSyncedAt.get(tabName) || 0;
-        if (!force && Date.now() - refreshedSync < 2500) return;
-        const remoteValues = await googleSheetsClient.readTabValues(tabName);
-        if (!remoteValues) return;
-        const schema = this.getSchema(tabName);
-        const headers = schema.columns.map((c) => c.name);
-        if (remoteValues.length >= 1) {
-          const remoteHeaders = (remoteValues[0] || []).map((h) => String(h || "").trim());
-          const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
-          const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
-          const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
-          if (missingCols.length > 0) {
-            await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
-          }
-          const records = [];
-          for (let r = 1; r < remoteValues.length; r++) {
-            const rowVals = remoteValues[r];
-            if (!rowVals || rowVals.length === 0 || rowVals.every((v) => v === "" || v === void 0)) continue;
-            const rec = {};
-            for (let c = 0; c < remoteHeaders.length; c++) {
-              const colName = remoteHeaders[c];
-              if (colName) {
-                let cellVal = rowVals[c] !== void 0 ? rowVals[c] : "";
-                if (typeof cellVal === "string" && cellVal.startsWith("'")) {
-                  cellVal = cellVal.slice(1);
-                }
-                rec[colName] = cellVal;
-              }
-            }
-            records.push(this.coerceRowBySchema(tabName, rec));
-          }
-          this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
-          this.tabLastSyncedAt.set(tabName, Date.now());
-        }
-      } catch (err) {
-        console.warn(`[StorageAdapter] Live tab refresh failed for ${tabName}:`, err.message);
-      } finally {
-        release();
-        this.pendingTabSyncs.delete(tabName);
+    const promise = new Promise((resolve) => {
+      this.pendingBatchTabs.add(tabName);
+      this.pendingBatchResolvers.push({ tabName, resolve });
+      if (!this.batchFlushTimer) {
+        this.batchFlushTimer = setTimeout(() => {
+          void this.flushBatchedTabSyncs();
+        }, 25);
       }
-    })();
+    });
     this.pendingTabSyncs.set(tabName, promise);
     await promise;
   }
@@ -2130,32 +2379,43 @@ var GoogleSheetsStorageAdapter = class {
     this.initPromise = (async () => {
       this.seedInitialData();
       googleSheetsClient.refreshAuth();
-      if (googleSheetsClient.isLiveReady()) {
+      const snap = this.loadLocalSnapshot();
+      const snapshotFreshMs = process.env.VERCEL ? 12e4 : 45e3;
+      if (snap.loaded && snap.syncedAt > 0 && Date.now() - snap.syncedAt < snapshotFreshMs) {
+        this.coerceAllLoadedSheets(snap.syncedAt);
+        await this.ensureMasterSeedsForAllCompanies(false);
+        await this.purgeSeededTemplateAccounts(false);
+        this.initialized = true;
+        return;
+      }
+      if (googleSheetsClient.isLiveReady() && !googleSheetsClient.isQuotaCoolingDown()) {
         try {
           console.log("[StorageAdapter] Initializing live Google Sheets database...");
           const syncRes = await googleSheetsClient.initializeRemoteSpreadsheet(this.sheets);
           if (syncRes.success) {
-            this.coerceAllLoadedSheets();
+            this.coerceAllLoadedSheets(Date.now());
             await this.ensureMasterSeedsForAllCompanies(true);
             await this.purgeSeededTemplateAccounts(true);
             this.saveLocalSnapshot();
           } else {
-            this.loadLocalSnapshot();
+            const fallback = this.loadLocalSnapshot();
+            this.coerceAllLoadedSheets(fallback.loaded ? Date.now() - 1e4 : Date.now());
             await this.ensureMasterSeedsForAllCompanies(false);
             await this.purgeSeededTemplateAccounts(false);
             this.saveLocalSnapshot();
           }
         } catch (err) {
           console.warn("[StorageAdapter] Google Sheets synchronization check:", err.message);
-          this.loadLocalSnapshot();
+          const fallback = this.loadLocalSnapshot();
+          this.coerceAllLoadedSheets(fallback.loaded ? Date.now() - 1e4 : Date.now());
           await this.ensureMasterSeedsForAllCompanies(false);
           await this.purgeSeededTemplateAccounts(false);
           this.saveLocalSnapshot();
         }
       } else {
-        const loaded = this.loadLocalSnapshot();
-        if (loaded) {
+        if (snap.loaded) {
           console.log("[StorageAdapter] Restored persisted state from local snapshot.");
+          this.coerceAllLoadedSheets(snap.syncedAt || Date.now());
         }
         await this.ensureMasterSeedsForAllCompanies(false);
         await this.purgeSeededTemplateAccounts(false);
@@ -2343,42 +2603,20 @@ var GoogleSheetsStorageAdapter = class {
   async updateRow(tabName, id, updates, context) {
     const release = await this.acquireLock(`tab_${tabName}`);
     try {
-      if (googleSheetsClient.isLiveReady()) {
+      const schema = this.getSchema(tabName);
+      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || "id";
+      let sheet = this.sheets.get(tabName);
+      const hasRowLocally = sheet.rows.some((r) => r[pkCol] === id);
+      if (googleSheetsClient.isLiveReady() && !googleSheetsClient.isQuotaCoolingDown()) {
         const lastSync = this.tabLastSyncedAt.get(tabName) || 0;
-        if (Date.now() - lastSync >= 2500) {
+        if (!hasRowLocally || Date.now() - lastSync >= this.getTabTtlMs(tabName)) {
           const remoteValues = await googleSheetsClient.readTabValues(tabName);
           if (remoteValues && remoteValues.length >= 1) {
-            const schema2 = this.getSchema(tabName);
-            const headers = schema2.columns.map((c) => c.name);
-            const remoteHeaders = (remoteValues[0] || []).map((h) => String(h || "").trim());
-            const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
-            const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
-            const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
-            if (missingCols.length > 0) {
-              await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
-            }
-            const records = [];
-            for (let r = 1; r < remoteValues.length; r++) {
-              const rowVals = remoteValues[r];
-              if (!rowVals || rowVals.length === 0 || rowVals.every((v) => v === "" || v === void 0)) continue;
-              const rec = {};
-              for (let c = 0; c < remoteHeaders.length; c++) {
-                const colName = remoteHeaders[c];
-                if (colName) {
-                  let cellVal = rowVals[c] !== void 0 ? rowVals[c] : "";
-                  if (typeof cellVal === "string" && cellVal.startsWith("'")) cellVal = cellVal.slice(1);
-                  rec[colName] = cellVal;
-                }
-              }
-              records.push(this.coerceRowBySchema(tabName, rec));
-            }
-            this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
+            await this.applyRemoteTabValues(tabName, remoteValues);
           }
         }
       }
-      const schema = this.getSchema(tabName);
-      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || "id";
-      const sheet = this.sheets.get(tabName);
+      sheet = this.sheets.get(tabName);
       const index = sheet.rows.findIndex((r) => r[pkCol] === id);
       if (index === -1) {
         throw new Error(`Record with ${pkCol}="${id}" not found in tab [${tabName}].`);
@@ -2413,42 +2651,20 @@ var GoogleSheetsStorageAdapter = class {
   async deleteRow(tabName, id, context) {
     const release = await this.acquireLock(`tab_${tabName}`);
     try {
-      if (googleSheetsClient.isLiveReady()) {
+      const schema = this.getSchema(tabName);
+      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || "id";
+      let sheet = this.sheets.get(tabName);
+      const hasRowLocally = sheet.rows.some((r) => r[pkCol] === id);
+      if (googleSheetsClient.isLiveReady() && !googleSheetsClient.isQuotaCoolingDown()) {
         const lastSync = this.tabLastSyncedAt.get(tabName) || 0;
-        if (Date.now() - lastSync >= 2500) {
+        if (!hasRowLocally || Date.now() - lastSync >= this.getTabTtlMs(tabName)) {
           const remoteValues = await googleSheetsClient.readTabValues(tabName);
           if (remoteValues && remoteValues.length >= 1) {
-            const schema2 = this.getSchema(tabName);
-            const headers = schema2.columns.map((c) => c.name);
-            const remoteHeaders = (remoteValues[0] || []).map((h) => String(h || "").trim());
-            const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
-            const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
-            const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
-            if (missingCols.length > 0) {
-              await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
-            }
-            const records = [];
-            for (let r = 1; r < remoteValues.length; r++) {
-              const rowVals = remoteValues[r];
-              if (!rowVals || rowVals.length === 0 || rowVals.every((v) => v === "" || v === void 0)) continue;
-              const rec = {};
-              for (let c = 0; c < remoteHeaders.length; c++) {
-                const colName = remoteHeaders[c];
-                if (colName) {
-                  let cellVal = rowVals[c] !== void 0 ? rowVals[c] : "";
-                  if (typeof cellVal === "string" && cellVal.startsWith("'")) cellVal = cellVal.slice(1);
-                  rec[colName] = cellVal;
-                }
-              }
-              records.push(this.coerceRowBySchema(tabName, rec));
-            }
-            this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
+            await this.applyRemoteTabValues(tabName, remoteValues);
           }
         }
       }
-      const schema = this.getSchema(tabName);
-      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || "id";
-      const sheet = this.sheets.get(tabName);
+      sheet = this.sheets.get(tabName);
       const index = sheet.rows.findIndex((r) => r[pkCol] === id);
       if (index === -1) return false;
       const existing = sheet.rows[index];
@@ -6101,34 +6317,334 @@ app.post("/api/departments", async (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
+async function loadEnrichedEmployees(context) {
+  const result = await employeeRepo.listEmployees({}, context);
+  try {
+    const structs = await payrollRepo.listSalaryStructures(context);
+    const structByEmpId = /* @__PURE__ */ new Map();
+    for (const s of structs?.data || []) {
+      if (s.employee_id) structByEmpId.set(s.employee_id, s);
+    }
+    result.data = (result.data || []).map((emp) => {
+      const st = structByEmpId.get(emp.employee_id);
+      const rawBase = Number(emp.base_salary || 0);
+      const structBase = Number(st?.base_rate || 0);
+      return {
+        ...emp,
+        salary_type: emp.salary_type || st?.salary_type || "FIXED",
+        base_salary: rawBase > 0 ? rawBase : structBase,
+        overtime_rate: Number(emp.overtime_rate || st?.overtime_rate || 0),
+        housing_allowance: Number(emp.housing_allowance || st?.housing_allowance || 0),
+        transport_allowance: Number(emp.transport_allowance || st?.transport_allowance || 0),
+        other_allowances: Number(emp.other_allowances || st?.other_allowances || 0),
+        currency: emp.currency || st?.currency || "AED"
+      };
+    });
+  } catch (structErr) {
+    console.warn("Could not merge SalaryStructures into employee list:", structErr);
+  }
+  return result;
+}
+app.get("/api/bootstrap", async (req, res) => {
+  try {
+    const context = getSecurityContext(req);
+    const tab = String(req.query.tab || "overview");
+    const sheetTab = String(req.query.sheetTab || "Jobs");
+    const [
+      tenant,
+      company,
+      allCompanies,
+      user,
+      allUsers,
+      departmentsRes,
+      employeesRes,
+      jobsRes,
+      customersRes,
+      reminders
+    ] = await Promise.all([
+      tenantRepo.getTenant(context.tenantId, context),
+      context.companyId ? companyRepo.getCompany(context.companyId, context) : Promise.resolve(null),
+      companyRepo.listCompanies(context),
+      userRepo.getUser(context.userId, context),
+      userRepo.listUsers(context),
+      departmentRepo.listDepartments(context),
+      loadEnrichedEmployees(context),
+      jobRepo.listJobs(context),
+      customerRepo.listCustomers(context),
+      notificationRepo.runReminderScan(context).catch(() => [])
+    ]);
+    const payload = {
+      serviceAccount: googleSheetsClient.getStatus(),
+      sessionData: {
+        session: context,
+        tenant,
+        company,
+        companies: allCompanies.data,
+        user,
+        users: allUsers.data
+      },
+      departments: departmentsRes.data || [],
+      employees: employeesRes.data || [],
+      jobs: jobsRes.data || [],
+      customers: customersRes.data || [],
+      reminders: reminders || []
+    };
+    const extras = [];
+    if (tab === "overview" || tab === "accounting") {
+      extras.push(
+        Promise.all([
+          accountingRepo.listAccounts(context),
+          accountingRepo.listJournalEntries(context),
+          accountingRepo.getTrialBalance(context)
+        ]).then(([accs, jrns, tb]) => {
+          payload.accounts = accs.data || [];
+          payload.journals = jrns.data || [];
+          payload.trialBalance = tb;
+        })
+      );
+    }
+    if (tab === "overview" || tab === "inventory") {
+      extras.push(
+        Promise.all([
+          inventoryRepo.listItems(context),
+          inventoryRepo.listWarehouses(context),
+          inventoryRepo.getStockBalanceProjection(void 0, context),
+          inventoryRepo.listTransactions(context)
+        ]).then(([its, whs, bal, txs]) => {
+          payload.items = its.data || [];
+          payload.warehouses = whs.data || [];
+          payload.stockBalances = bal || [];
+          payload.invTransactions = txs.data || [];
+        })
+      );
+    }
+    if (tab === "overview" || tab === "approvals") {
+      extras.push(
+        Promise.all([
+          approvalRepo.listPendingRequests(context),
+          auditRepo.listLogs(context)
+        ]).then(([apps, logs]) => {
+          payload.pendingApprovals = apps.data || [];
+          payload.auditLogs = logs.data || [];
+        })
+      );
+    }
+    if (tab === "overview" || tab === "sheets") {
+      const tabNames = globalStorageAdapter.getAllTabNames();
+      const stats = globalStorageAdapter.getStats();
+      payload.sheetsTabs = tabNames.map((name) => {
+        const schema = globalStorageAdapter.getSchema(name);
+        return {
+          tabName: name,
+          category: schema.category,
+          description: schema.description,
+          columnsCount: schema.columns.length,
+          rowCount: stats[name]?.rowCount || 0
+        };
+      });
+      if (tab === "sheets") {
+        extras.push(
+          (async () => {
+            const schema = globalStorageAdapter.getSchema(sheetTab);
+            await globalStorageAdapter.readTab(sheetTab);
+            const rawData = globalStorageAdapter.getRawSheetData(sheetTab);
+            payload.sheetTabData = {
+              tabName: sheetTab,
+              schema,
+              headers: rawData.headers,
+              rows: rawData.rows,
+              rowCount: rawData.rows.length
+            };
+          })()
+        );
+      }
+    }
+    if (tab === "migration") {
+      payload.postgresDDL = migrationEngine.generatePostgresDDL();
+      extras.push(
+        migrationEngine.runReconciliationCheck().then((r) => {
+          payload.reconciliationReport = r;
+        })
+      );
+    }
+    await Promise.all(extras);
+    res.json(payload);
+  } catch (err) {
+    res.status(403).json({ error: err.message });
+  }
+});
+app.get("/api/hr/bundle", async (req, res) => {
+  try {
+    const context = getSecurityContext(req);
+    const [
+      documents,
+      insurance,
+      fleet,
+      fines,
+      maintenance,
+      recruitment,
+      candidates,
+      clearance,
+      attendance,
+      timesheets
+    ] = await Promise.all([
+      hrRepo.listEmployeeDocuments(context),
+      hrRepo.listInsurancePolicies(context),
+      hrRepo.listVehicles(context),
+      hrRepo.listVehicleFines(context),
+      hrRepo.listVehicleMaintenance(context),
+      hrRepo.listRecruitmentRequests(context),
+      hrRepo.listCandidates(context),
+      hrRepo.listClearanceForms(context),
+      hrRepo.listAttendance(context),
+      hrRepo.listTimesheets(context)
+    ]);
+    res.json({
+      documents,
+      insurance,
+      fleet,
+      fines,
+      maintenance,
+      recruitment,
+      candidates,
+      clearance,
+      attendance,
+      timesheets
+    });
+  } catch (err) {
+    res.status(403).json({ error: err.message });
+  }
+});
+app.get("/api/finance/bundle", async (req, res) => {
+  try {
+    const context = getSecurityContext(req);
+    const [
+      accounts,
+      bankAccounts,
+      bankTransactions,
+      bankReconciliations,
+      receipts,
+      payments,
+      journals,
+      quotations,
+      purchaseInvoices,
+      salesInvoices,
+      deliveryNotes,
+      customers,
+      suppliers,
+      agingReport,
+      generalLedger,
+      trialBalance,
+      profitLoss,
+      balanceSheet,
+      cashFlow,
+      financialMetrics,
+      jobs
+    ] = await Promise.all([
+      accountingRepo.listAccounts(context),
+      accountingRepo.listBankAccounts(context),
+      accountingRepo.listBankTransactions(context),
+      accountingRepo.listBankReconciliations(context),
+      accountingRepo.listReceipts(context),
+      accountingRepo.listPayments(context),
+      accountingRepo.listJournalEntries(context),
+      accountingRepo.listQuotations(context),
+      accountingRepo.listPurchaseInvoices(context),
+      accountingRepo.listSalesInvoices(context),
+      accountingRepo.listDeliveryNotes(context),
+      customerRepo.listCustomers(context),
+      supplierRepo.listSuppliers(context),
+      accountingRepo.getAgingReport(context),
+      accountingRepo.getGeneralLedger({}, context),
+      accountingRepo.getTrialBalance(context),
+      accountingRepo.getProfitAndLoss(context),
+      accountingRepo.getBalanceSheet(context),
+      accountingRepo.getCashFlow(context),
+      accountingRepo.getFinancialMetrics(context),
+      jobRepo.listJobs(context)
+    ]);
+    res.json({
+      accounts,
+      bankAccounts,
+      bankTransactions,
+      bankReconciliations,
+      receipts,
+      payments,
+      journals,
+      quotations,
+      purchaseInvoices,
+      salesInvoices,
+      deliveryNotes,
+      customers,
+      suppliers,
+      agingReport,
+      generalLedger,
+      trialBalance,
+      profitLoss,
+      balanceSheet,
+      cashFlow,
+      financialMetrics,
+      jobs
+    });
+  } catch (err) {
+    res.status(403).json({ error: err.message });
+  }
+});
+app.get("/api/procurement/bundle", async (req, res) => {
+  try {
+    const context = getSecurityContext(req);
+    const [
+      purchaseRequests,
+      approvalHierarchy,
+      rfqs,
+      supplierQuotations,
+      purchaseOrders,
+      goodsReceipts,
+      deliveryNotes,
+      purchaseInvoices,
+      threeWayMatch,
+      approvals,
+      payments,
+      analytics,
+      suppliers
+    ] = await Promise.all([
+      procurementRepo.listPurchaseRequests(context),
+      procurementRepo.getApprovalHierarchy(context),
+      procurementRepo.listRFQs(context),
+      procurementRepo.listSupplierQuotations(context),
+      procurementRepo.listPurchaseOrders(context),
+      procurementRepo.listGoodsReceipts(context),
+      accountingRepo.listDeliveryNotes(context),
+      accountingRepo.listPurchaseInvoices(context),
+      procurementRepo.getThreeWayMatchReport(context),
+      procurementRepo.listPurchaseApprovals(context),
+      accountingRepo.listPayments(context),
+      procurementRepo.getProcurementAnalytics(context),
+      supplierRepo.listSuppliers(context)
+    ]);
+    res.json({
+      purchaseRequests,
+      approvalHierarchy,
+      rfqs,
+      supplierQuotations,
+      purchaseOrders,
+      goodsReceipts,
+      deliveryNotes,
+      purchaseInvoices,
+      threeWayMatch,
+      approvals,
+      payments,
+      analytics,
+      suppliers
+    });
+  } catch (err) {
+    res.status(403).json({ error: err.message });
+  }
+});
 app.get("/api/employees", async (req, res) => {
   try {
     const context = getSecurityContext(req);
-    const result = await employeeRepo.listEmployees({}, context);
-    try {
-      const structs = await payrollRepo.listSalaryStructures(context);
-      const structByEmpId = /* @__PURE__ */ new Map();
-      for (const s of structs?.data || []) {
-        if (s.employee_id) structByEmpId.set(s.employee_id, s);
-      }
-      result.data = (result.data || []).map((emp) => {
-        const st = structByEmpId.get(emp.employee_id);
-        const rawBase = Number(emp.base_salary || 0);
-        const structBase = Number(st?.base_rate || 0);
-        return {
-          ...emp,
-          salary_type: emp.salary_type || st?.salary_type || "FIXED",
-          base_salary: rawBase > 0 ? rawBase : structBase,
-          overtime_rate: Number(emp.overtime_rate || st?.overtime_rate || 0),
-          housing_allowance: Number(emp.housing_allowance || st?.housing_allowance || 0),
-          transport_allowance: Number(emp.transport_allowance || st?.transport_allowance || 0),
-          other_allowances: Number(emp.other_allowances || st?.other_allowances || 0),
-          currency: emp.currency || st?.currency || "AED"
-        };
-      });
-    } catch (structErr) {
-      console.warn("Could not merge SalaryStructures into employee list:", structErr);
-    }
+    const result = await loadEnrichedEmployees(context);
     res.json(result);
   } catch (err) {
     res.status(403).json({ error: err.message });
@@ -7650,8 +8166,9 @@ app.get("/api/sheets/service-account", (_req, res) => {
   const status = googleSheetsClient.getStatus();
   res.json(status);
 });
-app.post("/api/sheets/test-connection", async (_req, res) => {
-  const status = await googleSheetsClient.testLiveConnection();
+app.post("/api/sheets/test-connection", async (req, res) => {
+  const force = req.query.force === "1" || req.body?.force === true;
+  const status = await googleSheetsClient.testLiveConnection(force);
   res.json(status);
 });
 app.get("/api/migration/ddl", (_req, res) => {

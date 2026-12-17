@@ -2,10 +2,16 @@
  * Compenia ERP - Google Sheets Service Account Client
  * Securely communicates with Google Sheets API v4 using backend Service Account JWT credentials.
  * Credentials (including the private key) are NEVER exposed to the frontend.
+ *
+ * Includes:
+ * - Automatic exponential backoff retry on HTTP 429 / Quota Exceeded errors
+ * - Sheet GID cache to eliminate redundant spreadsheets.get metadata calls
+ * - Batched multi-tab batchGet reads (up to 70 ranges per HTTP request)
+ * - Short-circuit quota cooldown guard to prevent cascading API read storms
  */
 
 import { google, sheets_v4 } from 'googleapis';
-import { ERP_TAB_SCHEMAS, TabSchema } from '../schema/definitions.js';
+import { ERP_TAB_SCHEMAS } from '../schema/definitions.js';
 
 export interface EnvPresenceCheck {
   hasSheetId: boolean;
@@ -33,6 +39,12 @@ export class GoogleSheetsServiceAccountClient {
   private sheetsApi: sheets_v4.Sheets | null = null;
   private authClient: any = null;
   private initialized = false;
+  private sheetIdCache = new Map<string, number>();
+  private cachedSpreadsheetTitle: string | null = null;
+  private quotaCooldownUntil = 0;
+  private lastConnectionVerifiedAt = 0;
+  private pendingConnectionTest: Promise<ServiceAccountStatus> | null = null;
+
   private lastStatus: ServiceAccountStatus = {
     isConfigured: false,
     projectId: null,
@@ -81,13 +93,10 @@ export class GoogleSheetsServiceAccountClient {
   private normalizePrivateKey(raw?: string | null): string | null {
     if (!raw) return null;
     let cleaned = raw.trim();
-    // Strip trailing comma if copied directly from GCP JSON file
     if (cleaned.endsWith(',')) cleaned = cleaned.slice(0, -1).trim();
-    // Strip outer single/double quotes
     cleaned = cleaned.replace(/^["']|["']$/g, '').trim();
     if (!cleaned) return null;
 
-    // Decode base64-encoded PEM if user stored base64 string
     if (!cleaned.includes('BEGIN') && /^[A-Za-z0-9+/=]+$/.test(cleaned) && cleaned.length > 100) {
       try {
         const decoded = Buffer.from(cleaned, 'base64').toString('utf8');
@@ -105,7 +114,6 @@ export class GoogleSheetsServiceAccountClient {
       .replace(/\r\n/g, '\n')
       .trim();
 
-    // Reconstruct valid 64-char PEM lines if Vercel flattened newlines into spaces
     const pemMatch = cleaned.match(/-----BEGIN ([A-Z0-9 ]+)-----([\s\S]+?)-----END ([A-Z0-9 ]+)-----/);
     if (pemMatch) {
       const header = `-----BEGIN ${pemMatch[1].trim()}-----`;
@@ -138,6 +146,72 @@ export class GoogleSheetsServiceAccountClient {
         privateKey.includes('-----END')
       ),
     };
+  }
+
+  public isQuotaCoolingDown(): boolean {
+    return Date.now() < this.quotaCooldownUntil;
+  }
+
+  private isQuotaError(err: any): boolean {
+    const code = err?.code || err?.status || err?.response?.status;
+    const msg = String(err?.message || err?.errors?.[0]?.message || '').toLowerCase();
+    return (
+      code === 429 ||
+      msg.includes('quota exceeded') ||
+      msg.includes('ratelimitexceeded') ||
+      msg.includes('userratelimitexceeded') ||
+      msg.includes('read requests')
+    );
+  }
+
+  private async executeWithBackoff<T>(
+    opName: string,
+    fn: () => Promise<T>,
+    options: { maxRetries?: number; isRead?: boolean } = {}
+  ): Promise<T> {
+    const maxRetries = options.maxRetries ?? 2;
+    const isRead = options.isRead ?? true;
+
+    if (isRead && this.isQuotaCoolingDown()) {
+      throw new Error(`Google Sheets read cooldown active (${Math.ceil((this.quotaCooldownUntil - Date.now()) / 1000)}s remaining)`);
+    }
+
+    let attempt = 0;
+    while (true) {
+      try {
+        const res = await fn();
+        if (this.quotaCooldownUntil > 0 && Date.now() >= this.quotaCooldownUntil) {
+          this.quotaCooldownUntil = 0;
+        }
+        return res;
+      } catch (err: any) {
+        if (this.isQuotaError(err) && attempt < maxRetries) {
+          const delayMs = Math.min(8000, 1100 * Math.pow(2, attempt) + Math.floor(Math.random() * 450));
+          console.warn(`[GoogleSheetsClient] Quota rate limit on ${opName} (attempt ${attempt + 1}/${maxRetries}), retrying in ${delayMs}ms...`);
+          attempt++;
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+        if (this.isQuotaError(err)) {
+          // Enter 20s cooldown to allow per-minute token bucket to recover instead of hammering
+          this.quotaCooldownUntil = Date.now() + 20_000;
+        }
+        throw err;
+      }
+    }
+  }
+
+  private cacheSpreadsheetMetadata(spreadsheet: sheets_v4.Schema$Spreadsheet) {
+    if (spreadsheet.properties?.title) {
+      this.cachedSpreadsheetTitle = spreadsheet.properties.title;
+    }
+    for (const s of spreadsheet.sheets || []) {
+      const title = s.properties?.title;
+      const gid = s.properties?.sheetId;
+      if (title && gid !== undefined && gid !== null) {
+        this.sheetIdCache.set(title, gid);
+      }
+    }
   }
 
   public refreshAuth(): boolean {
@@ -213,7 +287,11 @@ export class GoogleSheetsServiceAccountClient {
         clientEmail,
         sheetId,
         liveStatus: 'CONNECTED',
-        statusMessage: 'Service Account configured. Ready to communicate with Google Sheets API.',
+        statusMessage: this.lastStatus.spreadsheetTitle
+          ? `Live connected to Google Sheet "${this.lastStatus.spreadsheetTitle}". Read/Write access verified.`
+          : 'Service Account configured. Ready to communicate with Google Sheets API.',
+        spreadsheetTitle: this.lastStatus.spreadsheetTitle || this.cachedSpreadsheetTitle || undefined,
+        availableRemoteTabs: this.lastStatus.availableRemoteTabs,
         envCheck,
         lastChecked: new Date().toISOString(),
       };
@@ -263,67 +341,104 @@ export class GoogleSheetsServiceAccountClient {
   }
 
   /**
-   * Tests connection to Google Sheets API and verifies permissions on the target spreadsheet
+   * Tests connection to Google Sheets API and verifies permissions on the target spreadsheet.
+   * Coalesces concurrent requests and honors recent verification cache to protect read quota.
    */
-  public async testLiveConnection(): Promise<ServiceAccountStatus> {
+  public async testLiveConnection(force = false): Promise<ServiceAccountStatus> {
     if (!this.refreshAuth()) {
       return this.getStatus();
     }
 
-    const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || '';
-
-    try {
-      const response = await this.sheetsApi!.spreadsheets.get({
-        spreadsheetId: sheetId,
-      });
-
-      const spreadsheet = response.data;
-      const remoteTabs = (spreadsheet.sheets || []).map((s) => s.properties?.title || '').filter(Boolean);
-
-      const prev = this.lastStatus;
-      this.lastStatus = {
-        isConfigured: true,
-        projectId: prev.projectId || process.env.GOOGLE_PROJECT_ID?.trim().replace(/^["']|["']$/g, '') || null,
-        clientEmail: prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL?.trim().replace(/^["']|["']$/g, '') || null,
-        sheetId,
-        liveStatus: 'CONNECTED',
-        statusMessage: `Live connected to Google Sheet "${spreadsheet.properties?.title || sheetId}". Read/Write access verified.`,
-        spreadsheetTitle: spreadsheet.properties?.title || 'Compenia ERP Database',
-        availableRemoteTabs: remoteTabs,
-        envCheck: prev.envCheck,
-        lastChecked: new Date().toISOString(),
-      };
-
-      return this.getStatus();
-    } catch (err: any) {
-      console.error('[GoogleSheetsClient] Connection test failed:', err.message);
-
-      let statusType: ServiceAccountStatus['liveStatus'] = 'ERROR';
-      let message = err.message;
-      const prev = this.lastStatus;
-      const emailDisplay = prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL || 'your service account';
-
-      if (err.code === 403 || err.message?.includes('permission') || err.message?.includes('IAM')) {
-        statusType = 'PERMISSION_DENIED';
-        message = `Permission Denied: Please share spreadsheet (${sheetId}) with "${emailDisplay}" as "Editor".`;
-      } else if (err.code === 404 || err.message?.includes('not found')) {
-        statusType = 'SPREADSHEET_NOT_FOUND';
-        message = `Spreadsheet Not Found: Please verify that GOOGLE_SHEET_ID "${sheetId}" exists.`;
-      }
-
-      this.lastStatus = {
-        isConfigured: true,
-        projectId: prev.projectId || process.env.GOOGLE_PROJECT_ID?.trim().replace(/^["']|["']$/g, '') || null,
-        clientEmail: prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL?.trim().replace(/^["']|["']$/g, '') || null,
-        sheetId,
-        liveStatus: statusType,
-        statusMessage: message,
-        envCheck: prev.envCheck,
-        lastChecked: new Date().toISOString(),
-      };
-
+    if (!force && this.lastStatus.liveStatus === 'CONNECTED' && Date.now() - this.lastConnectionVerifiedAt < 15_000) {
       return this.getStatus();
     }
+
+    if (this.pendingConnectionTest) {
+      return this.pendingConnectionTest;
+    }
+
+    const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || '';
+
+    this.pendingConnectionTest = (async () => {
+      try {
+        const response = await this.executeWithBackoff(
+          'testLiveConnection',
+          () =>
+            this.sheetsApi!.spreadsheets.get({
+              spreadsheetId: sheetId,
+              fields: 'properties.title,sheets.properties.title,sheets.properties.sheetId',
+            }),
+          { maxRetries: 2, isRead: true }
+        );
+
+        const spreadsheet = response.data;
+        this.cacheSpreadsheetMetadata(spreadsheet);
+        const remoteTabs = (spreadsheet.sheets || []).map((s) => s.properties?.title || '').filter(Boolean);
+        this.lastConnectionVerifiedAt = Date.now();
+
+        const prev = this.lastStatus;
+        this.lastStatus = {
+          isConfigured: true,
+          projectId: prev.projectId || process.env.GOOGLE_PROJECT_ID?.trim().replace(/^["']|["']$/g, '') || null,
+          clientEmail: prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL?.trim().replace(/^["']|["']$/g, '') || null,
+          sheetId,
+          liveStatus: 'CONNECTED',
+          statusMessage: `Live connected to Google Sheet "${spreadsheet.properties?.title || sheetId}". Read/Write access verified.`,
+          spreadsheetTitle: spreadsheet.properties?.title || 'Compenia ERP Database',
+          availableRemoteTabs: remoteTabs,
+          envCheck: prev.envCheck,
+          lastChecked: new Date().toISOString(),
+        };
+
+        return this.getStatus();
+      } catch (err: any) {
+        console.error('[GoogleSheetsClient] Connection test failed:', err.message);
+
+        const prev = this.lastStatus;
+        const emailDisplay = prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL || 'your service account';
+
+        // If credentials are configured and the error is purely transient quota exhaustion, keep CONNECTED status with informative notice
+        if (this.isQuotaError(err)) {
+          this.lastStatus = {
+            ...prev,
+            isConfigured: true,
+            sheetId,
+            liveStatus: 'CONNECTED',
+            statusMessage: `Credentials verified (Google Sheets API read quota cooling down for a few seconds — cached data active).`,
+            lastChecked: new Date().toISOString(),
+          };
+          return this.getStatus();
+        }
+
+        let statusType: ServiceAccountStatus['liveStatus'] = 'ERROR';
+        let message = err.message;
+
+        if (err.code === 403 || err.message?.includes('permission') || err.message?.includes('IAM')) {
+          statusType = 'PERMISSION_DENIED';
+          message = `Permission Denied: Please share spreadsheet (${sheetId}) with "${emailDisplay}" as "Editor".`;
+        } else if (err.code === 404 || err.message?.includes('not found')) {
+          statusType = 'SPREADSHEET_NOT_FOUND';
+          message = `Spreadsheet Not Found: Please verify that GOOGLE_SHEET_ID "${sheetId}" exists.`;
+        }
+
+        this.lastStatus = {
+          isConfigured: true,
+          projectId: prev.projectId || process.env.GOOGLE_PROJECT_ID?.trim().replace(/^["']|["']$/g, '') || null,
+          clientEmail: prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL?.trim().replace(/^["']|["']$/g, '') || null,
+          sheetId,
+          liveStatus: statusType,
+          statusMessage: message,
+          envCheck: prev.envCheck,
+          lastChecked: new Date().toISOString(),
+        };
+
+        return this.getStatus();
+      } finally {
+        this.pendingConnectionTest = null;
+      }
+    })();
+
+    return this.pendingConnectionTest;
   }
 
   private safeTabRange(tabName: string, cellRange: string): string {
@@ -340,36 +455,61 @@ export class GoogleSheetsServiceAccountClient {
   }
 
   /**
-   * Ensure a specific tab exists remotely with its header row (used if a new tab was added to schema)
+   * Ensure a specific tab exists remotely with its header row (uses sheetIdCache to avoid redundant reads)
    */
   public async ensureTabExists(tabName: string, headers: string[]): Promise<boolean> {
     if (!this.isLiveReady()) return false;
+    if (this.sheetIdCache.has(tabName)) return true;
+
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || '';
     try {
-      const meta = await this.sheetsApi!.spreadsheets.get({ spreadsheetId: sheetId });
+      const meta = await this.executeWithBackoff(
+        `ensureTabExists(${tabName})`,
+        () =>
+          this.sheetsApi!.spreadsheets.get({
+            spreadsheetId: sheetId,
+            fields: 'properties.title,sheets.properties.title,sheets.properties.sheetId',
+          }),
+        { maxRetries: 2, isRead: true }
+      );
+      this.cacheSpreadsheetMetadata(meta.data);
       const exists = (meta.data.sheets || []).some((s) => s.properties?.title === tabName);
       if (!exists) {
-        await this.sheetsApi!.spreadsheets.batchUpdate({
-          spreadsheetId: sheetId,
-          requestBody: {
-            requests: [
-              {
-                addSheet: {
-                  properties: {
-                    title: tabName,
-                    gridProperties: { frozenRowCount: 1 },
+        const addRes = await this.executeWithBackoff(
+          `addSheet(${tabName})`,
+          () =>
+            this.sheetsApi!.spreadsheets.batchUpdate({
+              spreadsheetId: sheetId,
+              requestBody: {
+                requests: [
+                  {
+                    addSheet: {
+                      properties: {
+                        title: tabName,
+                        gridProperties: { frozenRowCount: 1 },
+                      },
+                    },
                   },
-                },
+                ],
               },
-            ],
-          },
-        });
-        await this.sheetsApi!.spreadsheets.values.update({
-          spreadsheetId: sheetId,
-          range: this.safeTabRange(tabName, 'A1'),
-          valueInputOption: 'USER_ENTERED',
-          requestBody: { values: [headers] },
-        });
+            }),
+          { maxRetries: 2, isRead: false }
+        );
+        const createdGid = addRes.data.replies?.[0]?.addSheet?.properties?.sheetId;
+        if (createdGid !== undefined && createdGid !== null) {
+          this.sheetIdCache.set(tabName, createdGid);
+        }
+        await this.executeWithBackoff(
+          `seedHeaders(${tabName})`,
+          () =>
+            this.sheetsApi!.spreadsheets.values.update({
+              spreadsheetId: sheetId,
+              range: this.safeTabRange(tabName, 'A1'),
+              valueInputOption: 'USER_ENTERED',
+              requestBody: { values: [headers] },
+            }),
+          { maxRetries: 2, isRead: false }
+        );
       }
       return true;
     } catch (err: any) {
@@ -395,15 +535,20 @@ export class GoogleSheetsServiceAccountClient {
     const formattedRows = rowsValues.map((row) => row.map((v) => this.formatCellValue(v)));
 
     try {
-      await this.sheetsApi!.spreadsheets.values.append({
-        spreadsheetId: sheetId,
-        range: this.safeTabRange(tabName, 'A1'),
-        valueInputOption: 'USER_ENTERED',
-        insertDataOption: 'INSERT_ROWS',
-        requestBody: {
-          values: formattedRows,
-        },
-      });
+      await this.executeWithBackoff(
+        `appendRowsBatch(${tabName})`,
+        () =>
+          this.sheetsApi!.spreadsheets.values.append({
+            spreadsheetId: sheetId,
+            range: this.safeTabRange(tabName, 'A1'),
+            valueInputOption: 'USER_ENTERED',
+            insertDataOption: 'INSERT_ROWS',
+            requestBody: {
+              values: formattedRows,
+            },
+          }),
+        { maxRetries: 2, isRead: false }
+      );
       return true;
     } catch (err: any) {
       console.warn(`[GoogleSheetsClient] Initial append to ${tabName} failed (${err.message}), retrying...`);
@@ -412,15 +557,20 @@ export class GoogleSheetsServiceAccountClient {
         if (headersForFallback && err.message?.includes('Unable to parse range')) {
           await this.ensureTabExists(tabName, headersForFallback);
         }
-        await this.sheetsApi!.spreadsheets.values.append({
-          spreadsheetId: sheetId,
-          range: this.safeTabRange(tabName, 'A1'),
-          valueInputOption: 'USER_ENTERED',
-          insertDataOption: 'INSERT_ROWS',
-          requestBody: {
-            values: formattedRows,
-          },
-        });
+        await this.executeWithBackoff(
+          `appendRowsBatchRetry(${tabName})`,
+          () =>
+            this.sheetsApi!.spreadsheets.values.append({
+              spreadsheetId: sheetId,
+              range: this.safeTabRange(tabName, 'A1'),
+              valueInputOption: 'USER_ENTERED',
+              insertDataOption: 'INSERT_ROWS',
+              requestBody: {
+                values: formattedRows,
+              },
+            }),
+          { maxRetries: 2, isRead: false }
+        );
         return true;
       } catch (retryErr: any) {
         console.error(`[GoogleSheetsClient] Retry append to ${tabName} failed:`, retryErr.message);
@@ -438,14 +588,19 @@ export class GoogleSheetsServiceAccountClient {
 
     try {
       const formatted = rowValues.map((v) => this.formatCellValue(v));
-      await this.sheetsApi!.spreadsheets.values.update({
-        spreadsheetId: sheetId,
-        range: this.safeTabRange(tabName, `A${rowIndex}`),
-        valueInputOption: 'USER_ENTERED',
-        requestBody: {
-          values: [formatted],
-        },
-      });
+      await this.executeWithBackoff(
+        `updateRow(${tabName}:${rowIndex})`,
+        () =>
+          this.sheetsApi!.spreadsheets.values.update({
+            spreadsheetId: sheetId,
+            range: this.safeTabRange(tabName, `A${rowIndex}`),
+            valueInputOption: 'USER_ENTERED',
+            requestBody: {
+              values: [formatted],
+            },
+          }),
+        { maxRetries: 2, isRead: false }
+      );
       return true;
     } catch (err: any) {
       console.warn(`[GoogleSheetsClient] Failed to update row in ${tabName}:`, err.message);
@@ -454,34 +609,51 @@ export class GoogleSheetsServiceAccountClient {
   }
 
   /**
-   * Delete a specific row in Google Sheets
+   * Delete a specific row in Google Sheets (uses sheetIdCache to avoid extra spreadsheets.get reads)
    */
   public async deleteRow(tabName: string, rowIndex: number): Promise<boolean> {
     if (!this.isLiveReady()) return false;
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || '';
 
     try {
-      const meta = await this.sheetsApi!.spreadsheets.get({ spreadsheetId: sheetId });
-      const sheetObj = meta.data.sheets?.find((s) => s.properties?.title === tabName);
-      if (!sheetObj || sheetObj.properties?.sheetId === undefined) return false;
+      let targetGid = this.sheetIdCache.get(tabName);
+      if (targetGid === undefined) {
+        const meta = await this.executeWithBackoff(
+          `deleteRowMeta(${tabName})`,
+          () =>
+            this.sheetsApi!.spreadsheets.get({
+              spreadsheetId: sheetId,
+              fields: 'properties.title,sheets.properties.title,sheets.properties.sheetId',
+            }),
+          { maxRetries: 2, isRead: true }
+        );
+        this.cacheSpreadsheetMetadata(meta.data);
+        targetGid = this.sheetIdCache.get(tabName);
+      }
+      if (targetGid === undefined) return false;
 
-      await this.sheetsApi!.spreadsheets.batchUpdate({
-        spreadsheetId: sheetId,
-        requestBody: {
-          requests: [
-            {
-              deleteDimension: {
-                range: {
-                  sheetId: sheetObj.properties.sheetId,
-                  dimension: 'ROWS',
-                  startIndex: rowIndex - 1,
-                  endIndex: rowIndex,
+      await this.executeWithBackoff(
+        `deleteRow(${tabName}:${rowIndex})`,
+        () =>
+          this.sheetsApi!.spreadsheets.batchUpdate({
+            spreadsheetId: sheetId,
+            requestBody: {
+              requests: [
+                {
+                  deleteDimension: {
+                    range: {
+                      sheetId: targetGid!,
+                      dimension: 'ROWS',
+                      startIndex: rowIndex - 1,
+                      endIndex: rowIndex,
+                    },
+                  },
                 },
-              },
+              ],
             },
-          ],
-        },
-      });
+          }),
+        { maxRetries: 2, isRead: false }
+      );
       return true;
     } catch (err: any) {
       console.warn(`[GoogleSheetsClient] Failed to delete row in ${tabName}:`, err.message);
@@ -498,19 +670,29 @@ export class GoogleSheetsServiceAccountClient {
 
     try {
       await this.ensureTabExists(tabName, headers);
-      await this.sheetsApi!.spreadsheets.values.clear({
-        spreadsheetId: sheetId,
-        range: this.safeTabRange(tabName, 'A1:ZZ'),
-      });
+      await this.executeWithBackoff(
+        `clearTab(${tabName})`,
+        () =>
+          this.sheetsApi!.spreadsheets.values.clear({
+            spreadsheetId: sheetId,
+            range: this.safeTabRange(tabName, 'A1:ZZ'),
+          }),
+        { maxRetries: 2, isRead: false }
+      );
       const formattedRows = rowsValues.map((row) => row.map((v) => this.formatCellValue(v)));
-      await this.sheetsApi!.spreadsheets.values.update({
-        spreadsheetId: sheetId,
-        range: this.safeTabRange(tabName, 'A1'),
-        valueInputOption: 'USER_ENTERED',
-        requestBody: {
-          values: [headers, ...formattedRows],
-        },
-      });
+      await this.executeWithBackoff(
+        `rewriteTab(${tabName})`,
+        () =>
+          this.sheetsApi!.spreadsheets.values.update({
+            spreadsheetId: sheetId,
+            range: this.safeTabRange(tabName, 'A1'),
+            valueInputOption: 'USER_ENTERED',
+            requestBody: {
+              values: [headers, ...formattedRows],
+            },
+          }),
+        { maxRetries: 2, isRead: false }
+      );
       return true;
     } catch (err: any) {
       console.warn(`[GoogleSheetsClient] Failed to rewrite tab ${tabName}:`, err.message);
@@ -519,17 +701,22 @@ export class GoogleSheetsServiceAccountClient {
   }
 
   /**
-   * Read raw values from a tab in Google Sheets
+   * Read raw values from a single tab in Google Sheets
    */
   public async readTabValues(tabName: string): Promise<any[][] | null> {
     if (!this.isLiveReady()) return null;
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || '';
 
     try {
-      const res = await this.sheetsApi!.spreadsheets.values.get({
-        spreadsheetId: sheetId,
-        range: this.safeTabRange(tabName, 'A1:ZZ'),
-      });
+      const res = await this.executeWithBackoff(
+        `readTabValues(${tabName})`,
+        () =>
+          this.sheetsApi!.spreadsheets.values.get({
+            spreadsheetId: sheetId,
+            range: this.safeTabRange(tabName, 'A1:ZZ'),
+          }),
+        { maxRetries: 2, isRead: true }
+      );
       return res.data.values || [];
     } catch (err: any) {
       console.warn(`[GoogleSheetsClient] Failed to read ${tabName}:`, err.message);
@@ -538,41 +725,49 @@ export class GoogleSheetsServiceAccountClient {
   }
 
   /**
-   * Reads raw row values from all production tabs in batches
+   * Read multiple tabs in a SINGLE batchGet HTTP request (dramatically saves Google Sheets Read quota)
    */
-  public async loadAllRemoteTabsData(): Promise<Map<string, any[][]>> {
+  public async readMultipleTabsValues(tabNames: string[]): Promise<Map<string, any[][]>> {
     const resultMap = new Map<string, any[][]>();
-    if (!this.isLiveReady()) return resultMap;
+    if (!this.isLiveReady() || tabNames.length === 0) return resultMap;
     const sheetId = this.extractSheetId(process.env.GOOGLE_SHEET_ID) || '';
 
+    const uniqueTabs = Array.from(new Set(tabNames));
+    const chunkSize = 70;
     try {
-      const tabNames = Object.keys(ERP_TAB_SCHEMAS);
-      const chunkSize = 25;
-      for (let i = 0; i < tabNames.length; i += chunkSize) {
-        const chunk = tabNames.slice(i, i + chunkSize);
+      for (let i = 0; i < uniqueTabs.length; i += chunkSize) {
+        const chunk = uniqueTabs.slice(i, i + chunkSize);
         const ranges = chunk.map((t) => this.safeTabRange(t, 'A1:ZZ'));
-        const res = await this.sheetsApi!.spreadsheets.values.batchGet({
-          spreadsheetId: sheetId,
-          ranges,
-        });
+        const res = await this.executeWithBackoff(
+          `batchGet(${chunk.length} tabs)`,
+          () =>
+            this.sheetsApi!.spreadsheets.values.batchGet({
+              spreadsheetId: sheetId,
+              ranges,
+            }),
+          { maxRetries: 2, isRead: true }
+        );
         const valueRanges = res.data.valueRanges || [];
         for (let j = 0; j < chunk.length; j++) {
-          const tabName = chunk[j];
-          const vr = valueRanges[j];
-          resultMap.set(tabName, vr?.values || []);
+          resultMap.set(chunk[j], valueRanges[j]?.values || []);
         }
       }
     } catch (err: any) {
-      console.warn('[GoogleSheetsClient] Error loading remote tabs in batch:', err.message);
+      console.warn(`[GoogleSheetsClient] Batch read failed (${uniqueTabs.length} tabs):`, err.message);
     }
-
     return resultMap;
   }
 
   /**
+   * Reads raw row values from all production tabs in a single consolidated batchGet call
+   */
+  public async loadAllRemoteTabsData(): Promise<Map<string, any[][]>> {
+    return this.readMultipleTabsValues(Object.keys(ERP_TAB_SCHEMAS));
+  }
+
+  /**
    * Efficiently synchronizes all 69 Compenia ERP tabs with Google Sheets.
-   * If remote tabs already have data, it preserves and loads them into memory!
-   * If tabs are empty or missing, it creates and seeds them.
+   * Uses minimal Read calls (1 spreadsheets.get + 1 batchGet).
    */
   public async initializeRemoteSpreadsheet(localDataMap: Map<string, { headers: string[]; rows: Record<string, any>[] }>): Promise<{
     success: boolean;
@@ -595,11 +790,22 @@ export class GoogleSheetsServiceAccountClient {
 
     try {
       console.log(`[GoogleSheetsSync] Fetching remote spreadsheet metadata for: ${sheetId}...`);
-      const meta = await this.sheetsApi!.spreadsheets.get({ spreadsheetId: sheetId });
+      const meta = await this.executeWithBackoff(
+        'initializeRemoteSpreadsheet.get',
+        () =>
+          this.sheetsApi!.spreadsheets.get({
+            spreadsheetId: sheetId,
+            fields: 'properties.title,sheets.properties.title,sheets.properties.sheetId',
+          }),
+        { maxRetries: 2, isRead: true }
+      );
+      this.cacheSpreadsheetMetadata(meta.data);
+      this.lastConnectionVerifiedAt = Date.now();
+
       const remoteSheets = meta.data.sheets || [];
       const existingSheetTitles = new Set(remoteSheets.map((s) => s.properties?.title));
 
-      // 1. Identify all missing tabs from ERP_TAB_SCHEMAS and create them
+      // 1. Identify missing tabs from ERP_TAB_SCHEMAS and create them
       const addSheetRequests: sheets_v4.Schema$Request[] = [];
       const missingTabNames: string[] = [];
 
@@ -619,19 +825,28 @@ export class GoogleSheetsServiceAccountClient {
 
       if (addSheetRequests.length > 0) {
         console.log(`[GoogleSheetsSync] Creating ${addSheetRequests.length} missing tabs in batch...`);
-        const chunkSize = 30;
+        const chunkSize = 35;
         for (let i = 0; i < addSheetRequests.length; i += chunkSize) {
           const chunk = addSheetRequests.slice(i, i + chunkSize);
-          await this.sheetsApi!.spreadsheets.batchUpdate({
-            spreadsheetId: sheetId,
-            requestBody: { requests: chunk },
-          });
+          const batchRes = await this.executeWithBackoff(
+            'initializeRemoteSpreadsheet.addSheets',
+            () =>
+              this.sheetsApi!.spreadsheets.batchUpdate({
+                spreadsheetId: sheetId,
+                requestBody: { requests: chunk },
+              }),
+            { maxRetries: 2, isRead: false }
+          );
+          for (const reply of batchRes.data.replies || []) {
+            const p = reply.addSheet?.properties;
+            if (p?.title && p?.sheetId !== undefined && p?.sheetId !== null) {
+              this.sheetIdCache.set(p.title, p.sheetId);
+            }
+          }
         }
         createdTabs = missingTabNames.length;
-        console.log(`[GoogleSheetsSync] Successfully created ${createdTabs} tabs in Google Sheets.`);
       }
 
-      // If default "Sheet1" still exists and we created new tabs, remove Sheet1
       const defaultSheet1 = remoteSheets.find((s) => s.properties?.title === 'Sheet1');
       if (defaultSheet1 && defaultSheet1.properties?.sheetId !== undefined && (remoteSheets.length > 1 || createdTabs > 0)) {
         try {
@@ -641,15 +856,16 @@ export class GoogleSheetsServiceAccountClient {
               requests: [{ deleteSheet: { sheetId: defaultSheet1.properties.sheetId } }],
             },
           });
-          console.log('[GoogleSheetsSync] Cleaned up placeholder Sheet1.');
         } catch {
           // ignore if Sheet1 cannot be removed
         }
       }
 
-      // 2. Read existing remote data from Google Sheets across all tabs
-      console.log(`[GoogleSheetsSync] Reading existing records from Google Sheet tabs...`);
+      // 2. Read existing remote data from Google Sheets across all tabs in 1 consolidated batchGet call
       const remoteDataMap = await this.loadAllRemoteTabsData();
+      if (remoteDataMap.size === 0) {
+        throw new Error('Google Sheets batch read returned empty (possible read quota cooldown).');
+      }
 
       // 3. Hydrate memory from Google Sheets, or seed only empty tabs
       const valueRangesToSeed: sheets_v4.Schema$ValueRange[] = [];
@@ -659,8 +875,6 @@ export class GoogleSheetsServiceAccountClient {
         const remoteValues = remoteDataMap.get(tabName) || [];
 
         if (remoteValues.length > 1) {
-          // Tab has existing rows in Google Sheets!
-          // Hydrate local memory from Google Sheets so records are preserved across cold starts
           const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
           const missingCols = headers.filter((h) => !remoteHeaders.includes(h));
           const mergedHeaders = [...remoteHeaders.filter(Boolean), ...missingCols];
@@ -697,7 +911,6 @@ export class GoogleSheetsServiceAccountClient {
           });
           syncedRows += records.length;
         } else {
-          // Tab is EMPTY or brand new. Write initial headers and local seed data
           const localSheet = localDataMap.get(tabName);
           const rowsToUpload: any[][] = [headers];
 
@@ -716,23 +929,25 @@ export class GoogleSheetsServiceAccountClient {
         }
       }
 
-      // Write headers/seed rows only to empty tabs
       if (valueRangesToSeed.length > 0) {
-        console.log(`[GoogleSheetsSync] Seeding ${valueRangesToSeed.length} empty tabs in Google Sheets...`);
-        const valChunkSize = 20;
+        console.log(`[GoogleSheetsSync] Seeding ${valueRangesToSeed.length} empty/updated header tabs in Google Sheets...`);
+        const valChunkSize = 25;
         for (let i = 0; i < valueRangesToSeed.length; i += valChunkSize) {
           const chunk = valueRangesToSeed.slice(i, i + valChunkSize);
-          await this.sheetsApi!.spreadsheets.values.batchUpdate({
-            spreadsheetId: sheetId,
-            requestBody: {
-              valueInputOption: 'USER_ENTERED',
-              data: chunk,
-            },
-          });
+          await this.executeWithBackoff(
+            'initializeRemoteSpreadsheet.seedValues',
+            () =>
+              this.sheetsApi!.spreadsheets.values.batchUpdate({
+                spreadsheetId: sheetId,
+                requestBody: {
+                  valueInputOption: 'USER_ENTERED',
+                  data: chunk,
+                },
+              }),
+            { maxRetries: 2, isRead: false }
+          );
         }
       }
-
-      console.log(`[GoogleSheetsSync] All tabs verified. Total active records in system: ${syncedRows}`);
 
       const prev = this.lastStatus;
       this.lastStatus = {
@@ -756,10 +971,28 @@ export class GoogleSheetsServiceAccountClient {
       };
     } catch (err: any) {
       console.error('[GoogleSheetsSync] Failed to initialize spreadsheet:', err.message);
-      let statusType: ServiceAccountStatus['liveStatus'] = 'ERROR';
-      let message = err.message;
       const prev = this.lastStatus;
       const emailDisplay = prev.clientEmail || process.env.GOOGLE_CLIENT_EMAIL || 'your service account';
+
+      if (this.isQuotaError(err)) {
+        this.lastStatus = {
+          ...prev,
+          isConfigured: true,
+          sheetId,
+          liveStatus: 'CONNECTED',
+          statusMessage: 'Credentials verified (using local cache while Google Sheets API read quota recovers).',
+          lastChecked: new Date().toISOString(),
+        };
+        return {
+          success: false,
+          createdTabsCount: createdTabs,
+          syncedRowsCount: syncedRows,
+          message: 'Google Sheets API read quota temporarily cooling down; serving cached snapshot.',
+        };
+      }
+
+      let statusType: ServiceAccountStatus['liveStatus'] = 'ERROR';
+      let message = err.message;
       if (err.code === 403 || err.message?.includes('permission') || err.message?.includes('IAM')) {
         statusType = 'PERMISSION_DENIED';
         message = `Permission Denied: Please share spreadsheet (${sheetId}) with "${emailDisplay}" as "Editor".`;

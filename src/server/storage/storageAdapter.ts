@@ -100,6 +100,16 @@ class InMemoryMutex {
  * Models Google Sheets tabs as 2D row/column structures while giving
  * an object-oriented repository access pattern with strict schema validations.
  */
+const STATIC_CONFIG_TABS = new Set([
+  'Tenants',
+  'Companies',
+  'Roles',
+  'Users',
+  'UserCompanies',
+  'ApprovalWorkflows',
+  'Warehouses',
+]);
+
 export class GoogleSheetsStorageAdapter implements IStorageAdapter {
   private sheets = new Map<string, { headers: string[]; rows: Record<string, any>[] }>();
   private mutex = new InMemoryMutex();
@@ -107,10 +117,17 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
   private initPromise: Promise<void> | null = null;
   private tabLastSyncedAt = new Map<string, number>();
   private pendingTabSyncs = new Map<string, Promise<void>>();
+  private pendingBatchTabs = new Set<string>();
+  private pendingBatchResolvers: Array<{ tabName: string; resolve: () => void }> = [];
+  private batchFlushTimer: NodeJS.Timeout | null = null;
   private snapshotPath = path.join(process.env.VERCEL ? '/tmp' : process.cwd(), '.compenia-erp-snapshot.json');
 
   constructor() {
     this.initSchemas();
+  }
+
+  private getTabTtlMs(tabName: string): number {
+    return STATIC_CONFIG_TABS.has(tabName) ? 120_000 : 30_000;
   }
 
   private initSchemas() {
@@ -140,48 +157,131 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
     return coerced;
   }
 
-  private coerceAllLoadedSheets() {
+  private coerceAllLoadedSheets(syncedAt = Date.now()) {
     for (const [tabName, sheet] of this.sheets.entries()) {
       sheet.rows = sheet.rows.map((r) => this.coerceRowBySchema(tabName, r));
-      this.tabLastSyncedAt.set(tabName, Date.now());
+      this.tabLastSyncedAt.set(tabName, syncedAt);
     }
   }
 
   private saveLocalSnapshot() {
     try {
-      const dump: Record<string, Record<string, any>[]> = {};
+      const tabs: Record<string, Record<string, any>[]> = {};
       for (const [tabName, sheet] of this.sheets.entries()) {
-        dump[tabName] = sheet.rows;
+        tabs[tabName] = sheet.rows;
       }
-      fs.writeFileSync(this.snapshotPath, JSON.stringify(dump), 'utf8');
+      fs.writeFileSync(
+        this.snapshotPath,
+        JSON.stringify({ syncedAt: Date.now(), tabs }),
+        'utf8'
+      );
     } catch (err: any) {
       console.warn('[StorageAdapter] Failed to write local snapshot:', err.message);
     }
   }
 
-  private loadLocalSnapshot(): boolean {
+  private loadLocalSnapshot(): { loaded: boolean; syncedAt: number } {
     try {
-      if (!fs.existsSync(this.snapshotPath)) return false;
+      if (!fs.existsSync(this.snapshotPath)) return { loaded: false, syncedAt: 0 };
       const raw = fs.readFileSync(this.snapshotPath, 'utf8');
-      if (!raw) return false;
-      const dump = JSON.parse(raw) as Record<string, Record<string, any>[]>;
-      for (const [tabName, rows] of Object.entries(dump)) {
+      if (!raw) return { loaded: false, syncedAt: 0 };
+      const parsed = JSON.parse(raw) as any;
+      const isWrapped = parsed && typeof parsed === 'object' && parsed.tabs && typeof parsed.tabs === 'object';
+      const tabsDump: Record<string, Record<string, any>[]> = isWrapped ? parsed.tabs : parsed;
+      const syncedAt = isWrapped && typeof parsed.syncedAt === 'number' ? parsed.syncedAt : 0;
+
+      for (const [tabName, rows] of Object.entries(tabsDump)) {
         const sheet = this.sheets.get(tabName);
         if (sheet && Array.isArray(rows)) {
           sheet.rows = rows.map((r) => this.coerceRowBySchema(tabName, r));
         }
       }
-      return true;
+      return { loaded: true, syncedAt };
     } catch (err: any) {
       console.warn('[StorageAdapter] Failed to load local snapshot:', err.message);
-      return false;
+      return { loaded: false, syncedAt: 0 };
+    }
+  }
+
+  private async applyRemoteTabValues(tabName: string, remoteValues: any[][]): Promise<void> {
+    if (!remoteValues) return;
+    const schema = this.getSchema(tabName);
+    const headers = schema.columns.map((c) => c.name);
+    if (remoteValues.length >= 1) {
+      const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
+      const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
+      const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
+      const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
+      if (missingCols.length > 0 && googleSheetsClient.isLiveReady()) {
+        await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
+      }
+      const records: Record<string, any>[] = [];
+      for (let r = 1; r < remoteValues.length; r++) {
+        const rowVals = remoteValues[r];
+        if (!rowVals || rowVals.length === 0 || rowVals.every((v: any) => v === '' || v === undefined)) continue;
+        const rec: Record<string, any> = {};
+        for (let c = 0; c < remoteHeaders.length; c++) {
+          const colName = remoteHeaders[c];
+          if (colName) {
+            let cellVal = rowVals[c] !== undefined ? rowVals[c] : '';
+            if (typeof cellVal === 'string' && cellVal.startsWith("'")) {
+              cellVal = cellVal.slice(1);
+            }
+            rec[colName] = cellVal;
+          }
+        }
+        records.push(this.coerceRowBySchema(tabName, rec));
+      }
+      this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
+      this.tabLastSyncedAt.set(tabName, Date.now());
+    }
+  }
+
+  private async flushBatchedTabSyncs() {
+    this.batchFlushTimer = null;
+    const tabsToFetch = Array.from(this.pendingBatchTabs);
+    const resolvers = [...this.pendingBatchResolvers];
+    this.pendingBatchTabs.clear();
+    this.pendingBatchResolvers = [];
+
+    if (tabsToFetch.length === 0) {
+      resolvers.forEach((r) => r.resolve());
+      return;
+    }
+
+    try {
+      if (!googleSheetsClient.isQuotaCoolingDown() && googleSheetsClient.isLiveReady()) {
+        const remoteMap = await googleSheetsClient.readMultipleTabsValues(tabsToFetch);
+        for (const tabName of tabsToFetch) {
+          const values = remoteMap.get(tabName);
+          if (values && values.length >= 1) {
+            const release = await this.acquireLock(`tab_${tabName}`);
+            try {
+              await this.applyRemoteTabValues(tabName, values);
+            } finally {
+              release();
+            }
+          }
+        }
+        if (remoteMap.size > 0) {
+          this.saveLocalSnapshot();
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[StorageAdapter] Batched tab refresh failed:`, err.message);
+    } finally {
+      for (const tabName of tabsToFetch) {
+        this.pendingTabSyncs.delete(tabName);
+      }
+      resolvers.forEach((r) => r.resolve());
     }
   }
 
   private async syncTabFromRemote(tabName: string, force = false): Promise<void> {
-    if (!googleSheetsClient.isLiveReady()) return;
+    if (!googleSheetsClient.isLiveReady() || googleSheetsClient.isQuotaCoolingDown()) return;
     const lastSync = this.tabLastSyncedAt.get(tabName) || 0;
-    if (!force && Date.now() - lastSync < 2500) return;
+    const ttl = this.getTabTtlMs(tabName);
+    if (!force && Date.now() - lastSync < ttl) return;
 
     const existingPromise = this.pendingTabSyncs.get(tabName);
     if (existingPromise) {
@@ -189,51 +289,15 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
       return;
     }
 
-    const promise = (async () => {
-      const release = await this.acquireLock(`tab_${tabName}`);
-      try {
-        const refreshedSync = this.tabLastSyncedAt.get(tabName) || 0;
-        if (!force && Date.now() - refreshedSync < 2500) return;
-
-        const remoteValues = await googleSheetsClient.readTabValues(tabName);
-        if (!remoteValues) return;
-        const schema = this.getSchema(tabName);
-        const headers = schema.columns.map((c) => c.name);
-        if (remoteValues.length >= 1) {
-          const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
-          const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
-          const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
-          const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
-          if (missingCols.length > 0) {
-            await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
-          }
-          const records: Record<string, any>[] = [];
-          for (let r = 1; r < remoteValues.length; r++) {
-            const rowVals = remoteValues[r];
-            if (!rowVals || rowVals.length === 0 || rowVals.every((v: any) => v === '' || v === undefined)) continue;
-            const rec: Record<string, any> = {};
-            for (let c = 0; c < remoteHeaders.length; c++) {
-              const colName = remoteHeaders[c];
-              if (colName) {
-                let cellVal = rowVals[c] !== undefined ? rowVals[c] : '';
-                if (typeof cellVal === 'string' && cellVal.startsWith("'")) {
-                  cellVal = cellVal.slice(1);
-                }
-                rec[colName] = cellVal;
-              }
-            }
-            records.push(this.coerceRowBySchema(tabName, rec));
-          }
-          this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
-          this.tabLastSyncedAt.set(tabName, Date.now());
-        }
-      } catch (err: any) {
-        console.warn(`[StorageAdapter] Live tab refresh failed for ${tabName}:`, err.message);
-      } finally {
-        release();
-        this.pendingTabSyncs.delete(tabName);
+    const promise = new Promise<void>((resolve) => {
+      this.pendingBatchTabs.add(tabName);
+      this.pendingBatchResolvers.push({ tabName, resolve });
+      if (!this.batchFlushTimer) {
+        this.batchFlushTimer = setTimeout(() => {
+          void this.flushBatchedTabSyncs();
+        }, 25);
       }
-    })();
+    });
 
     this.pendingTabSyncs.set(tabName, promise);
     await promise;
@@ -274,32 +338,45 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
       this.seedInitialData();
       googleSheetsClient.refreshAuth();
 
-      if (googleSheetsClient.isLiveReady()) {
+      // Check for a fresh snapshot on disk (/tmp on Vercel) first to avoid quota-exhausting cold-start storms
+      const snap = this.loadLocalSnapshot();
+      const snapshotFreshMs = process.env.VERCEL ? 120_000 : 45_000;
+      if (snap.loaded && snap.syncedAt > 0 && Date.now() - snap.syncedAt < snapshotFreshMs) {
+        this.coerceAllLoadedSheets(snap.syncedAt);
+        await this.ensureMasterSeedsForAllCompanies(false);
+        await this.purgeSeededTemplateAccounts(false);
+        this.initialized = true;
+        return;
+      }
+
+      if (googleSheetsClient.isLiveReady() && !googleSheetsClient.isQuotaCoolingDown()) {
         try {
           console.log('[StorageAdapter] Initializing live Google Sheets database...');
           const syncRes = await googleSheetsClient.initializeRemoteSpreadsheet(this.sheets);
           if (syncRes.success) {
-            this.coerceAllLoadedSheets();
+            this.coerceAllLoadedSheets(Date.now());
             await this.ensureMasterSeedsForAllCompanies(true);
             await this.purgeSeededTemplateAccounts(true);
             this.saveLocalSnapshot();
           } else {
-            this.loadLocalSnapshot();
+            const fallback = this.loadLocalSnapshot();
+            this.coerceAllLoadedSheets(fallback.loaded ? Date.now() - 10_000 : Date.now());
             await this.ensureMasterSeedsForAllCompanies(false);
             await this.purgeSeededTemplateAccounts(false);
             this.saveLocalSnapshot();
           }
         } catch (err: any) {
           console.warn('[StorageAdapter] Google Sheets synchronization check:', err.message);
-          this.loadLocalSnapshot();
+          const fallback = this.loadLocalSnapshot();
+          this.coerceAllLoadedSheets(fallback.loaded ? Date.now() - 10_000 : Date.now());
           await this.ensureMasterSeedsForAllCompanies(false);
           await this.purgeSeededTemplateAccounts(false);
           this.saveLocalSnapshot();
         }
       } else {
-        const loaded = this.loadLocalSnapshot();
-        if (loaded) {
+        if (snap.loaded) {
           console.log('[StorageAdapter] Restored persisted state from local snapshot.');
+          this.coerceAllLoadedSheets(snap.syncedAt || Date.now());
         }
         await this.ensureMasterSeedsForAllCompanies(false);
         await this.purgeSeededTemplateAccounts(false);
@@ -540,42 +617,21 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
   async updateRow<T = any>(tabName: string, id: string, updates: Record<string, any>, context?: SecurityContext): Promise<T> {
     const release = await this.acquireLock(`tab_${tabName}`);
     try {
-      if (googleSheetsClient.isLiveReady()) {
+      const schema = this.getSchema(tabName);
+      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
+      let sheet = this.sheets.get(tabName)!;
+      const hasRowLocally = sheet.rows.some((r) => r[pkCol] === id);
+
+      if (googleSheetsClient.isLiveReady() && !googleSheetsClient.isQuotaCoolingDown()) {
         const lastSync = this.tabLastSyncedAt.get(tabName) || 0;
-        if (Date.now() - lastSync >= 2500) {
+        if (!hasRowLocally || Date.now() - lastSync >= this.getTabTtlMs(tabName)) {
           const remoteValues = await googleSheetsClient.readTabValues(tabName);
           if (remoteValues && remoteValues.length >= 1) {
-            const schema = this.getSchema(tabName);
-            const headers = schema.columns.map((c) => c.name);
-            const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
-            const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
-            const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
-            const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
-            if (missingCols.length > 0) {
-              await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
-            }
-            const records: Record<string, any>[] = [];
-            for (let r = 1; r < remoteValues.length; r++) {
-              const rowVals = remoteValues[r];
-              if (!rowVals || rowVals.length === 0 || rowVals.every((v: any) => v === '' || v === undefined)) continue;
-              const rec: Record<string, any> = {};
-              for (let c = 0; c < remoteHeaders.length; c++) {
-                const colName = remoteHeaders[c];
-                if (colName) {
-                  let cellVal = rowVals[c] !== undefined ? rowVals[c] : '';
-                  if (typeof cellVal === 'string' && cellVal.startsWith("'")) cellVal = cellVal.slice(1);
-                  rec[colName] = cellVal;
-                }
-              }
-              records.push(this.coerceRowBySchema(tabName, rec));
-            }
-            this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
+            await this.applyRemoteTabValues(tabName, remoteValues);
           }
         }
       }
-      const schema = this.getSchema(tabName);
-      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
-      const sheet = this.sheets.get(tabName)!;
+      sheet = this.sheets.get(tabName)!;
 
       const index = sheet.rows.findIndex((r) => r[pkCol] === id);
       if (index === -1) {
@@ -623,42 +679,21 @@ export class GoogleSheetsStorageAdapter implements IStorageAdapter {
   async deleteRow(tabName: string, id: string, context?: SecurityContext): Promise<boolean> {
     const release = await this.acquireLock(`tab_${tabName}`);
     try {
-      if (googleSheetsClient.isLiveReady()) {
+      const schema = this.getSchema(tabName);
+      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
+      let sheet = this.sheets.get(tabName)!;
+      const hasRowLocally = sheet.rows.some((r) => r[pkCol] === id);
+
+      if (googleSheetsClient.isLiveReady() && !googleSheetsClient.isQuotaCoolingDown()) {
         const lastSync = this.tabLastSyncedAt.get(tabName) || 0;
-        if (Date.now() - lastSync >= 2500) {
+        if (!hasRowLocally || Date.now() - lastSync >= this.getTabTtlMs(tabName)) {
           const remoteValues = await googleSheetsClient.readTabValues(tabName);
           if (remoteValues && remoteValues.length >= 1) {
-            const schema = this.getSchema(tabName);
-            const headers = schema.columns.map((c) => c.name);
-            const remoteHeaders = (remoteValues[0] || []).map((h: any) => String(h || '').trim());
-            const cleanRemoteHeaders = remoteHeaders.filter(Boolean);
-            const missingCols = headers.filter((h) => !cleanRemoteHeaders.includes(h));
-            const mergedHeaders = [...cleanRemoteHeaders, ...missingCols];
-            if (missingCols.length > 0) {
-              await googleSheetsClient.updateRow(tabName, 1, mergedHeaders);
-            }
-            const records: Record<string, any>[] = [];
-            for (let r = 1; r < remoteValues.length; r++) {
-              const rowVals = remoteValues[r];
-              if (!rowVals || rowVals.length === 0 || rowVals.every((v: any) => v === '' || v === undefined)) continue;
-              const rec: Record<string, any> = {};
-              for (let c = 0; c < remoteHeaders.length; c++) {
-                const colName = remoteHeaders[c];
-                if (colName) {
-                  let cellVal = rowVals[c] !== undefined ? rowVals[c] : '';
-                  if (typeof cellVal === 'string' && cellVal.startsWith("'")) cellVal = cellVal.slice(1);
-                  rec[colName] = cellVal;
-                }
-              }
-              records.push(this.coerceRowBySchema(tabName, rec));
-            }
-            this.sheets.set(tabName, { headers: mergedHeaders.length > 0 ? mergedHeaders : headers, rows: records });
+            await this.applyRemoteTabValues(tabName, remoteValues);
           }
         }
       }
-      const schema = this.getSchema(tabName);
-      const pkCol = schema.columns.find((c) => c.primaryKey)?.name || 'id';
-      const sheet = this.sheets.get(tabName)!;
+      sheet = this.sheets.get(tabName)!;
 
       const index = sheet.rows.findIndex((r) => r[pkCol] === id);
       if (index === -1) return false;

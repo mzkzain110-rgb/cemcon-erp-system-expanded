@@ -264,51 +264,31 @@ export function FinanceModule({ activeCompany, tenantName, userRole, jobs }: Fin
     const fetchFinanceData = async () => {
       if (isCompanySwitch) setLoading(true);
       try {
-        const [
-          accountsRes,
-          bankAccRes,
-          bankTxRes,
-          bankRecRes,
-          receiptsRes,
-          paymentsRes,
-          journalsRes,
-          quotesRes,
-          pinvRes,
-          sinvRes,
-          dnRes,
-          custRes,
-          suppRes,
-          agingRes,
-          glRes,
-          tbRes,
-          pnlRes,
-          bsRes,
-          cfRes,
-          fmRes,
-          jobsRes,
-        ] = await Promise.all([
-          fetch('/api/accounting/accounts').then((r) => r.json()),
-          fetch('/api/banking/accounts').then((r) => r.json()),
-          fetch('/api/banking/transactions').then((r) => r.json()),
-          fetch('/api/banking/reconciliations').then((r) => r.json()),
-          fetch('/api/accounting/receipts').then((r) => r.json()),
-          fetch('/api/accounting/payments').then((r) => r.json()),
-          fetch('/api/accounting/journals').then((r) => r.json()),
-          fetch('/api/crm/quotations').then((r) => r.json()),
-          fetch('/api/accounting/purchase-invoices').then((r) => r.json()),
-          fetch('/api/accounting/sales-invoices').then((r) => r.json()),
-          fetch('/api/logistics/delivery-notes').then((r) => r.json()),
-          fetch('/api/customers').then((r) => r.json()),
-          fetch('/api/suppliers').then((r) => r.json()),
-          fetch('/api/accounting/aging-report').then((r) => r.json()),
-          fetch('/api/accounting/general-ledger').then((r) => r.json()),
-          fetch('/api/accounting/trial-balance').then((r) => r.json()),
-          fetch('/api/accounting/profit-loss').then((r) => r.json()),
-          fetch('/api/accounting/balance-sheet').then((r) => r.json()),
-          fetch('/api/accounting/cash-flow').then((r) => r.json()),
-          fetch('/api/accounting/financial-metrics').then((r) => r.json()),
-          fetch('/api/jobs').then((r) => r.json()).catch(() => ({ data: [] })),
-        ]);
+        const res = await fetch('/api/finance/bundle');
+        const bundle = await res.json();
+        if (!res.ok) throw new Error(bundle?.error || 'Failed to load finance bundle');
+
+        const accountsRes = bundle.accounts || {};
+        const bankAccRes = bundle.bankAccounts || {};
+        const bankTxRes = bundle.bankTransactions || {};
+        const bankRecRes = bundle.bankReconciliations || {};
+        const receiptsRes = bundle.receipts || {};
+        const paymentsRes = bundle.payments || {};
+        const journalsRes = bundle.journals || {};
+        const quotesRes = bundle.quotations || {};
+        const pinvRes = bundle.purchaseInvoices || {};
+        const sinvRes = bundle.salesInvoices || {};
+        const dnRes = bundle.deliveryNotes || {};
+        const custRes = bundle.customers || {};
+        const suppRes = bundle.suppliers || {};
+        const agingRes = bundle.agingReport;
+        const glRes = bundle.generalLedger;
+        const tbRes = bundle.trialBalance;
+        const pnlRes = bundle.profitLoss;
+        const bsRes = bundle.balanceSheet;
+        const cfRes = bundle.cashFlow;
+        const fmRes = bundle.financialMetrics;
+        const jobsRes = bundle.jobs;
 
         if (isCancelled) return;
         setAccounts(accountsRes.data || []);

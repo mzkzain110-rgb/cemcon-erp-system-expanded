@@ -106,40 +106,20 @@ export const HRAdministrationModule: React.FC<HRAdministrationModuleProps> = ({
   const fetchHRData = async () => {
     try {
       setLoading(true);
-      const [
-        docsRes,
-        insRes,
-        fleetRes,
-        finesRes,
-        maintRes,
-        recruitRes,
-        candRes,
-        clearanceRes,
-        attRes,
-        timesheetRes,
-      ] = await Promise.all([
-        fetch('/api/hr/documents').then((r) => r.json()),
-        fetch('/api/hr/insurance').then((r) => r.json()),
-        fetch('/api/hr/fleet').then((r) => r.json()),
-        fetch('/api/hr/fleet/fines').then((r) => r.json()),
-        fetch('/api/hr/fleet/maintenance').then((r) => r.json()),
-        fetch('/api/hr/recruitment').then((r) => r.json()),
-        fetch('/api/hr/candidates').then((r) => r.json()),
-        fetch('/api/hr/clearance').then((r) => r.json()),
-        fetch('/api/hr/attendance').then((r) => r.json()),
-        fetch('/api/hr/timesheets').then((r) => r.json()),
-      ]);
+      const res = await fetch('/api/hr/bundle');
+      const bundle = await res.json();
+      if (!res.ok) throw new Error(bundle?.error || 'Failed to load HR bundle');
 
-      setEmployeeDocs(docsRes.data || []);
-      setInsurancePolicies(insRes.data || []);
-      setVehicles(fleetRes.data || []);
-      setFines(finesRes.data || []);
-      setMaintenanceLogs(maintRes.data || []);
-      setRecruitmentRequests(recruitRes.data || []);
-      setCandidates(candRes.data || []);
-      setClearanceForms(clearanceRes.data || []);
-      setAttendanceLogs(attRes.data || []);
-      setTimesheets(timesheetRes.data || []);
+      setEmployeeDocs(bundle.documents?.data || []);
+      setInsurancePolicies(bundle.insurance?.data || []);
+      setVehicles(bundle.fleet?.data || []);
+      setFines(bundle.fines?.data || []);
+      setMaintenanceLogs(bundle.maintenance?.data || []);
+      setRecruitmentRequests(bundle.recruitment?.data || []);
+      setCandidates(bundle.candidates?.data || []);
+      setClearanceForms(bundle.clearance?.data || []);
+      setAttendanceLogs(bundle.attendance?.data || []);
+      setTimesheets(bundle.timesheets?.data || []);
     } catch (err) {
       console.error('Failed to load HR data:', err);
     } finally {

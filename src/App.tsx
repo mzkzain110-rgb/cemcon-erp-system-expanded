@@ -242,31 +242,74 @@ export default function App() {
   const [reconciliationReport, setReconciliationReport] = useState<any>(null);
   const [copiedDDL, setCopiedDDL] = useState(false);
 
-  // Load session and base data
+  const lastBootstrapKeyRef = React.useRef<string>('');
+
+  const applyBootstrapPayload = (bundle: any) => {
+    if (!bundle) return;
+    if (bundle.serviceAccount) {
+      setServiceAccountInfo(bundle.serviceAccount);
+    }
+    if (bundle.sessionData) {
+      const data: SessionData = bundle.sessionData;
+      if (typeof window !== 'undefined') {
+        try {
+          if (data.company?.company_id) {
+            window.localStorage.setItem('cemcon_company_id', data.company.company_id);
+          }
+          if (data.session?.userId) {
+            window.localStorage.setItem('cemcon_user_id', data.session.userId);
+          }
+        } catch {
+          // Ignore restricted storage errors
+        }
+      }
+      setSession(data);
+    }
+    if (Array.isArray(bundle.departments)) setDepartments(bundle.departments);
+    if (Array.isArray(bundle.employees)) setEmployees(bundle.employees);
+    if (Array.isArray(bundle.jobs)) setJobs(bundle.jobs);
+    if (Array.isArray(bundle.customers)) setCustomers(bundle.customers);
+    if (Array.isArray(bundle.reminders)) setReminders(bundle.reminders);
+    if (Array.isArray(bundle.accounts)) setAccounts(bundle.accounts);
+    if (Array.isArray(bundle.journals)) setJournals(bundle.journals);
+    if (bundle.trialBalance !== undefined) setTrialBalance(bundle.trialBalance);
+    if (Array.isArray(bundle.items)) setItems(bundle.items);
+    if (Array.isArray(bundle.warehouses)) setWarehouses(bundle.warehouses);
+    if (Array.isArray(bundle.stockBalances)) setStockBalances(bundle.stockBalances);
+    if (Array.isArray(bundle.invTransactions)) setInvTransactions(bundle.invTransactions);
+    if (Array.isArray(bundle.pendingApprovals)) setPendingApprovals(bundle.pendingApprovals);
+    if (Array.isArray(bundle.auditLogs)) setAuditLogs(bundle.auditLogs);
+    if (Array.isArray(bundle.sheetsTabs)) setSheetsTabs(bundle.sheetsTabs);
+    if (bundle.sheetTabData !== undefined) setSheetTabData(bundle.sheetTabData);
+    if (typeof bundle.postgresDDL === 'string') setPostgresDDL(bundle.postgresDDL);
+    if (bundle.reconciliationReport !== undefined) setReconciliationReport(bundle.reconciliationReport);
+  };
+
+  // Load session and initial bundle on mount
   useEffect(() => {
     fetchSession();
-  }, [refreshTrigger]);
+  }, []);
 
-  const fetchSession = async () => {
+  const fetchSession = async (tabOverride?: string) => {
+    const targetTab = tabOverride || activeTab;
     try {
+      const bundle = await safeFetchJson<any>(
+        `/api/bootstrap?tab=${encodeURIComponent(targetTab)}&sheetTab=${encodeURIComponent(selectedSheetTab)}`
+      );
+      if (bundle?.sessionData) {
+        const nextCompanyId = bundle.sessionData.company?.company_id || '';
+        lastBootstrapKeyRef.current = `${nextCompanyId}|${targetTab}|${selectedSheetTab}|${refreshTrigger}`;
+        applyBootstrapPayload(bundle);
+        return;
+      }
+
+      // Fallback if bootstrap returned null
       safeFetchJson<any>('/api/sheets/service-account').then((saData) => {
         if (saData) setServiceAccountInfo(saData);
       });
       const data = await safeFetchJson<SessionData>('/api/auth/session');
       if (data) {
-        if (typeof window !== 'undefined') {
-          try {
-            if (data.company?.company_id) {
-              window.localStorage.setItem('cemcon_company_id', data.company.company_id);
-            }
-            if (data.session?.userId) {
-              window.localStorage.setItem('cemcon_user_id', data.session.userId);
-            }
-          } catch {
-            // Ignore restricted storage errors
-          }
-        }
-        setSession(data);
+        applyBootstrapPayload({ sessionData: data });
       }
     } catch (err) {
       console.error('Error fetching session:', err);
@@ -304,7 +347,6 @@ export default function App() {
       });
       if (res.ok) {
         await fetchSession();
-        setRefreshTrigger((prev) => prev + 1);
       }
     } catch (err) {
       console.error('Error switching company:', err);
@@ -323,104 +365,55 @@ export default function App() {
         body: JSON.stringify({ userId }),
       });
       if (res.ok) {
+        let targetTab: typeof activeTab = activeTab;
         if (userId === 'user-sales-004') {
+          targetTab = 'departments';
           setActiveTab('departments');
           setDeptViewMode('org_chart');
           setSelectedDeptFilter('ALL');
         } else if (userId === 'user-hr-005') {
+          targetTab = 'departments';
           setActiveTab('departments');
           setDeptViewMode('hr_suite');
           setSelectedDeptFilter('ALL');
         } else if (userId === 'user-acc-002') {
+          targetTab = 'accounting';
           setActiveTab('accounting');
         } else if (userId === 'user-eng-003') {
+          targetTab = 'jobs';
           setActiveTab('jobs');
         }
-        await fetchSession();
-        setRefreshTrigger((prev) => prev + 1);
+        await fetchSession(targetTab);
       }
     } catch (err) {
       console.error('Error switching user:', err);
     }
   };
 
-  // Load active tab data + always keep core master lists synchronized per company
+  // Load active tab data + master lists via single consolidated /api/bootstrap call
   useEffect(() => {
     if (!session?.company?.company_id) return;
+    const requestKey = `${session.company.company_id}|${activeTab}|${selectedSheetTab}|${refreshTrigger}`;
+    if (lastBootstrapKeyRef.current === requestKey) {
+      return;
+    }
+    lastBootstrapKeyRef.current = requestKey;
 
-    // Always keep core master data fresh across all tabs (Overview, HR, Attendance, Salary, Jobs, Accounting)
-    safeFetchJson<{ data: any[] }>('/api/departments').then((d) => {
-      if (d?.data) setDepartments(d.data);
+    safeFetchJson<any>(
+      `/api/bootstrap?tab=${encodeURIComponent(activeTab)}&sheetTab=${encodeURIComponent(selectedSheetTab)}`
+    ).then((bundle) => {
+      if (bundle) applyBootstrapPayload(bundle);
     });
-    safeFetchJson<{ data: any[] }>('/api/employees').then((d) => {
-      if (d?.data) setEmployees(d.data);
-    });
-    safeFetchJson<{ data: any[] }>('/api/jobs').then((d) => {
-      if (d?.data) setJobs(d.data);
-    });
-    safeFetchJson<{ data: any[] }>('/api/customers').then((d) => {
-      if (d?.data) setCustomers(d.data);
-    });
-
-    // Background load reminders for bell badge
-    safeFetchJson<any[]>('/api/reminders/scan').then((data) => setReminders(data || []));
-
-    if (activeTab === 'overview' || activeTab === 'accounting') {
-      safeFetchJson<{ data: any[] }>('/api/accounting/accounts').then((d) => {
-        if (d?.data) setAccounts(d.data);
-      });
-      safeFetchJson<{ data: any[] }>('/api/accounting/journals').then((d) => {
-        if (d?.data) setJournals(d.data);
-      });
-      safeFetchJson<any>('/api/accounting/trial-balance').then((d) => {
-        if (d) setTrialBalance(d);
-      });
-    }
-
-    if (activeTab === 'overview' || activeTab === 'inventory') {
-      safeFetchJson<{ data: any[] }>('/api/inventory/items').then((d) => {
-        if (d?.data) setItems(d.data);
-      });
-      safeFetchJson<{ data: any[] }>('/api/inventory/warehouses').then((d) => {
-        if (d?.data) setWarehouses(d.data);
-      });
-      safeFetchJson<any[]>('/api/inventory/stock-balances').then((d) => {
-        if (d) setStockBalances(d);
-      });
-      safeFetchJson<{ data: any[] }>('/api/inventory/transactions').then((d) => {
-        if (d?.data) setInvTransactions(d.data);
-      });
-    }
-
-    if (activeTab === 'overview' || activeTab === 'approvals') {
-      safeFetchJson<{ data: any[] }>('/api/approvals/pending').then((d) => {
-        if (d?.data) setPendingApprovals(d.data);
-      });
-      safeFetchJson<{ data: any[] }>('/api/audit-logs').then((d) => {
-        if (d?.data) setAuditLogs(d.data);
-      });
-    }
-
-    if (activeTab === 'sheets' || activeTab === 'overview') {
-      safeFetchJson<string[]>('/api/sheets/tabs').then((d) => {
-        if (d) setSheetsTabs(d);
-      });
-      safeFetchJson<any>('/api/sheets/service-account').then((d) => {
-        if (d) setServiceAccountInfo(d);
-      });
-      loadSheetTab(selectedSheetTab);
-    }
-
-    if (activeTab === 'migration') {
-      fetch('/api/migration/ddl').then((r) => r.text()).then((d) => setPostgresDDL(d)).catch(console.error);
-      safeFetchJson<any>('/api/migration/reconciliation').then((d) => setReconciliationReport(d));
-    }
   }, [activeTab, session?.company?.company_id, refreshTrigger, selectedSheetTab]);
 
   const testServiceAccountConnection = async () => {
     setTestingConnection(true);
     try {
-      const res = await fetch('/api/sheets/test-connection', { method: 'POST' });
+      const res = await fetch('/api/sheets/test-connection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      });
       const data = await res.json();
       setServiceAccountInfo(data);
       setSyncStatusMsg(data.statusMessage);
@@ -3015,22 +3008,28 @@ export default function App() {
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono">
                   {[
-                    { name: 'GOOGLE_SHEET_ID', ok: serviceAccountInfo.envCheck.hasSheetId },
-                    { name: 'GOOGLE_CLIENT_EMAIL', ok: serviceAccountInfo.envCheck.hasClientEmail },
-                    { name: 'GOOGLE_PRIVATE_KEY', ok: serviceAccountInfo.envCheck.hasPrivateKey && serviceAccountInfo.envCheck.privateKeyFormatValid },
-                    { name: 'GOOGLE_PROJECT_ID', ok: serviceAccountInfo.envCheck.hasProjectId },
-                    { name: 'SERVICE_ACCOUNT_JSON', ok: serviceAccountInfo.envCheck.hasServiceAccountJson },
+                    { name: 'GOOGLE_SHEET_ID', ok: serviceAccountInfo.envCheck.hasSheetId, optional: false },
+                    { name: 'GOOGLE_CLIENT_EMAIL', ok: serviceAccountInfo.envCheck.hasClientEmail, optional: false },
+                    { name: 'GOOGLE_PRIVATE_KEY', ok: serviceAccountInfo.envCheck.hasPrivateKey && serviceAccountInfo.envCheck.privateKeyFormatValid, optional: false },
+                    { name: 'GOOGLE_PROJECT_ID', ok: serviceAccountInfo.envCheck.hasProjectId, optional: true },
+                    {
+                      name: 'SERVICE_ACCOUNT_JSON',
+                      ok: serviceAccountInfo.envCheck.hasServiceAccountJson,
+                      optional: !!(serviceAccountInfo.envCheck.hasClientEmail && serviceAccountInfo.envCheck.hasPrivateKey && serviceAccountInfo.envCheck.privateKeyFormatValid),
+                    },
                   ].map((v) => (
                     <div
                       key={v.name}
                       className={`px-2.5 py-1.5 rounded border flex items-center justify-between ${
                         v.ok
                           ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                          : v.optional
+                          ? 'bg-slate-900 border-slate-700 text-slate-400'
                           : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
                       }`}
                     >
                       <span className="truncate">{v.name}</span>
-                      <span className="font-bold ml-1">{v.ok ? 'OK' : 'MISSING'}</span>
+                      <span className="font-bold ml-1">{v.ok ? 'OK' : v.optional ? 'OPTIONAL' : 'MISSING'}</span>
                     </div>
                   ))}
                 </div>

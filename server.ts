@@ -354,34 +354,348 @@ app.post('/api/departments', async (req: Request, res: Response) => {
 });
 
 // 2c. Employees Master Data
+async function loadEnrichedEmployees(context: SecurityContext) {
+  const result = await employeeRepo.listEmployees({}, context);
+  try {
+    const structs = await payrollRepo.listSalaryStructures(context);
+    const structByEmpId = new Map<string, any>();
+    for (const s of structs?.data || []) {
+      if (s.employee_id) structByEmpId.set(s.employee_id, s);
+    }
+    result.data = (result.data || []).map((emp: any) => {
+      const st = structByEmpId.get(emp.employee_id);
+      const rawBase = Number(emp.base_salary || 0);
+      const structBase = Number(st?.base_rate || 0);
+      return {
+        ...emp,
+        salary_type: emp.salary_type || st?.salary_type || 'FIXED',
+        base_salary: rawBase > 0 ? rawBase : structBase,
+        overtime_rate: Number(emp.overtime_rate || st?.overtime_rate || 0),
+        housing_allowance: Number(emp.housing_allowance || st?.housing_allowance || 0),
+        transport_allowance: Number(emp.transport_allowance || st?.transport_allowance || 0),
+        other_allowances: Number(emp.other_allowances || st?.other_allowances || 0),
+        currency: emp.currency || st?.currency || 'AED',
+      };
+    });
+  } catch (structErr) {
+    console.warn('Could not merge SalaryStructures into employee list:', structErr);
+  }
+  return result;
+}
+
+app.get('/api/bootstrap', async (req: Request, res: Response) => {
+  try {
+    const context = getSecurityContext(req);
+    const tab = String(req.query.tab || 'overview');
+    const sheetTab = String(req.query.sheetTab || 'Jobs');
+
+    const [
+      tenant,
+      company,
+      allCompanies,
+      user,
+      allUsers,
+      departmentsRes,
+      employeesRes,
+      jobsRes,
+      customersRes,
+      reminders,
+    ] = await Promise.all([
+      tenantRepo.getTenant(context.tenantId, context),
+      context.companyId ? companyRepo.getCompany(context.companyId, context) : Promise.resolve(null),
+      companyRepo.listCompanies(context),
+      userRepo.getUser(context.userId, context),
+      userRepo.listUsers(context),
+      departmentRepo.listDepartments(context),
+      loadEnrichedEmployees(context),
+      jobRepo.listJobs(context),
+      customerRepo.listCustomers(context),
+      notificationRepo.runReminderScan(context).catch(() => []),
+    ]);
+
+    const payload: Record<string, any> = {
+      serviceAccount: googleSheetsClient.getStatus(),
+      sessionData: {
+        session: context,
+        tenant,
+        company,
+        companies: allCompanies.data,
+        user,
+        users: allUsers.data,
+      },
+      departments: departmentsRes.data || [],
+      employees: employeesRes.data || [],
+      jobs: jobsRes.data || [],
+      customers: customersRes.data || [],
+      reminders: reminders || [],
+    };
+
+    const extras: Promise<void>[] = [];
+
+    if (tab === 'overview' || tab === 'accounting') {
+      extras.push(
+        Promise.all([
+          accountingRepo.listAccounts(context),
+          accountingRepo.listJournalEntries(context),
+          accountingRepo.getTrialBalance(context),
+        ]).then(([accs, jrns, tb]) => {
+          payload.accounts = accs.data || [];
+          payload.journals = jrns.data || [];
+          payload.trialBalance = tb;
+        })
+      );
+    }
+
+    if (tab === 'overview' || tab === 'inventory') {
+      extras.push(
+        Promise.all([
+          inventoryRepo.listItems(context),
+          inventoryRepo.listWarehouses(context),
+          inventoryRepo.getStockBalanceProjection(undefined, context),
+          inventoryRepo.listTransactions(context),
+        ]).then(([its, whs, bal, txs]) => {
+          payload.items = its.data || [];
+          payload.warehouses = whs.data || [];
+          payload.stockBalances = bal || [];
+          payload.invTransactions = txs.data || [];
+        })
+      );
+    }
+
+    if (tab === 'overview' || tab === 'approvals') {
+      extras.push(
+        Promise.all([
+          approvalRepo.listPendingRequests(context),
+          auditRepo.listLogs(context),
+        ]).then(([apps, logs]) => {
+          payload.pendingApprovals = apps.data || [];
+          payload.auditLogs = logs.data || [];
+        })
+      );
+    }
+
+    if (tab === 'overview' || tab === 'sheets') {
+      const tabNames = globalStorageAdapter.getAllTabNames();
+      const stats = globalStorageAdapter.getStats();
+      payload.sheetsTabs = tabNames.map((name) => {
+        const schema = globalStorageAdapter.getSchema(name);
+        return {
+          tabName: name,
+          category: schema.category,
+          description: schema.description,
+          columnsCount: schema.columns.length,
+          rowCount: stats[name]?.rowCount || 0,
+        };
+      });
+      if (tab === 'sheets') {
+        extras.push(
+          (async () => {
+            const schema = globalStorageAdapter.getSchema(sheetTab);
+            await globalStorageAdapter.readTab(sheetTab);
+            const rawData = globalStorageAdapter.getRawSheetData(sheetTab);
+            payload.sheetTabData = {
+              tabName: sheetTab,
+              schema,
+              headers: rawData.headers,
+              rows: rawData.rows,
+              rowCount: rawData.rows.length,
+            };
+          })()
+        );
+      }
+    }
+
+    if (tab === 'migration') {
+      payload.postgresDDL = migrationEngine.generatePostgresDDL();
+      extras.push(
+        migrationEngine.runReconciliationCheck().then((r) => {
+          payload.reconciliationReport = r;
+        })
+      );
+    }
+
+    await Promise.all(extras);
+    res.json(payload);
+  } catch (err: any) {
+    res.status(403).json({ error: err.message });
+  }
+});
+
+app.get('/api/hr/bundle', async (req: Request, res: Response) => {
+  try {
+    const context = getSecurityContext(req);
+    const [
+      documents,
+      insurance,
+      fleet,
+      fines,
+      maintenance,
+      recruitment,
+      candidates,
+      clearance,
+      attendance,
+      timesheets,
+    ] = await Promise.all([
+      hrRepo.listEmployeeDocuments(context),
+      hrRepo.listInsurancePolicies(context),
+      hrRepo.listVehicles(context),
+      hrRepo.listVehicleFines(context),
+      hrRepo.listVehicleMaintenance(context),
+      hrRepo.listRecruitmentRequests(context),
+      hrRepo.listCandidates(context),
+      hrRepo.listClearanceForms(context),
+      hrRepo.listAttendance(context),
+      hrRepo.listTimesheets(context),
+    ]);
+    res.json({
+      documents,
+      insurance,
+      fleet,
+      fines,
+      maintenance,
+      recruitment,
+      candidates,
+      clearance,
+      attendance,
+      timesheets,
+    });
+  } catch (err: any) {
+    res.status(403).json({ error: err.message });
+  }
+});
+
+app.get('/api/finance/bundle', async (req: Request, res: Response) => {
+  try {
+    const context = getSecurityContext(req);
+    const [
+      accounts,
+      bankAccounts,
+      bankTransactions,
+      bankReconciliations,
+      receipts,
+      payments,
+      journals,
+      quotations,
+      purchaseInvoices,
+      salesInvoices,
+      deliveryNotes,
+      customers,
+      suppliers,
+      agingReport,
+      generalLedger,
+      trialBalance,
+      profitLoss,
+      balanceSheet,
+      cashFlow,
+      financialMetrics,
+      jobs,
+    ] = await Promise.all([
+      accountingRepo.listAccounts(context),
+      accountingRepo.listBankAccounts(context),
+      accountingRepo.listBankTransactions(context),
+      accountingRepo.listBankReconciliations(context),
+      accountingRepo.listReceipts(context),
+      accountingRepo.listPayments(context),
+      accountingRepo.listJournalEntries(context),
+      accountingRepo.listQuotations(context),
+      accountingRepo.listPurchaseInvoices(context),
+      accountingRepo.listSalesInvoices(context),
+      accountingRepo.listDeliveryNotes(context),
+      customerRepo.listCustomers(context),
+      supplierRepo.listSuppliers(context),
+      accountingRepo.getAgingReport(context),
+      accountingRepo.getGeneralLedger({}, context),
+      accountingRepo.getTrialBalance(context),
+      accountingRepo.getProfitAndLoss(context),
+      accountingRepo.getBalanceSheet(context),
+      accountingRepo.getCashFlow(context),
+      accountingRepo.getFinancialMetrics(context),
+      jobRepo.listJobs(context),
+    ]);
+    res.json({
+      accounts,
+      bankAccounts,
+      bankTransactions,
+      bankReconciliations,
+      receipts,
+      payments,
+      journals,
+      quotations,
+      purchaseInvoices,
+      salesInvoices,
+      deliveryNotes,
+      customers,
+      suppliers,
+      agingReport,
+      generalLedger,
+      trialBalance,
+      profitLoss,
+      balanceSheet,
+      cashFlow,
+      financialMetrics,
+      jobs,
+    });
+  } catch (err: any) {
+    res.status(403).json({ error: err.message });
+  }
+});
+
+app.get('/api/procurement/bundle', async (req: Request, res: Response) => {
+  try {
+    const context = getSecurityContext(req);
+    const [
+      purchaseRequests,
+      approvalHierarchy,
+      rfqs,
+      supplierQuotations,
+      purchaseOrders,
+      goodsReceipts,
+      deliveryNotes,
+      purchaseInvoices,
+      threeWayMatch,
+      approvals,
+      payments,
+      analytics,
+      suppliers,
+    ] = await Promise.all([
+      procurementRepo.listPurchaseRequests(context),
+      procurementRepo.getApprovalHierarchy(context),
+      procurementRepo.listRFQs(context),
+      procurementRepo.listSupplierQuotations(context),
+      procurementRepo.listPurchaseOrders(context),
+      procurementRepo.listGoodsReceipts(context),
+      accountingRepo.listDeliveryNotes(context),
+      accountingRepo.listPurchaseInvoices(context),
+      procurementRepo.getThreeWayMatchReport(context),
+      procurementRepo.listPurchaseApprovals(context),
+      accountingRepo.listPayments(context),
+      procurementRepo.getProcurementAnalytics(context),
+      supplierRepo.listSuppliers(context),
+    ]);
+    res.json({
+      purchaseRequests,
+      approvalHierarchy,
+      rfqs,
+      supplierQuotations,
+      purchaseOrders,
+      goodsReceipts,
+      deliveryNotes,
+      purchaseInvoices,
+      threeWayMatch,
+      approvals,
+      payments,
+      analytics,
+      suppliers,
+    });
+  } catch (err: any) {
+    res.status(403).json({ error: err.message });
+  }
+});
+
 app.get('/api/employees', async (req: Request, res: Response) => {
   try {
     const context = getSecurityContext(req);
-    const result = await employeeRepo.listEmployees({}, context);
-    try {
-      const structs = await payrollRepo.listSalaryStructures(context);
-      const structByEmpId = new Map<string, any>();
-      for (const s of structs?.data || []) {
-        if (s.employee_id) structByEmpId.set(s.employee_id, s);
-      }
-      result.data = (result.data || []).map((emp: any) => {
-        const st = structByEmpId.get(emp.employee_id);
-        const rawBase = Number(emp.base_salary || 0);
-        const structBase = Number(st?.base_rate || 0);
-        return {
-          ...emp,
-          salary_type: emp.salary_type || st?.salary_type || 'FIXED',
-          base_salary: rawBase > 0 ? rawBase : structBase,
-          overtime_rate: Number(emp.overtime_rate || st?.overtime_rate || 0),
-          housing_allowance: Number(emp.housing_allowance || st?.housing_allowance || 0),
-          transport_allowance: Number(emp.transport_allowance || st?.transport_allowance || 0),
-          other_allowances: Number(emp.other_allowances || st?.other_allowances || 0),
-          currency: emp.currency || st?.currency || 'AED',
-        };
-      });
-    } catch (structErr) {
-      console.warn('Could not merge SalaryStructures into employee list:', structErr);
-    }
+    const result = await loadEnrichedEmployees(context);
     res.json(result);
   } catch (err: any) {
     res.status(403).json({ error: err.message });
@@ -2111,8 +2425,9 @@ app.get('/api/sheets/service-account', (_req: Request, res: Response) => {
   res.json(status);
 });
 
-app.post('/api/sheets/test-connection', async (_req: Request, res: Response) => {
-  const status = await googleSheetsClient.testLiveConnection();
+app.post('/api/sheets/test-connection', async (req: Request, res: Response) => {
+  const force = req.query.force === '1' || req.body?.force === true;
+  const status = await googleSheetsClient.testLiveConnection(force);
   res.json(status);
 });
 

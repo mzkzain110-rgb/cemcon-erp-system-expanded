@@ -158,35 +158,23 @@ export const ProcurementModule: React.FC<ProcurementModuleProps> = ({
     const fetchProcurementData = async () => {
       setLoading(true);
       try {
-        const [
-          prRes,
-          hierarchyRes,
-          rfqRes,
-          quotesRes,
-          poRes,
-          grnRes,
-          dnRes,
-          pinvRes,
-          matchRes,
-          approvalsRes,
-          paymentsRes,
-          analyticsRes,
-          suppRes,
-        ] = await Promise.all([
-          fetch('/api/procurement/purchase-requests').then((r) => r.json()),
-          fetch('/api/procurement/approval-hierarchy').then((r) => r.json()),
-          fetch('/api/procurement/rfqs').then((r) => r.json()),
-          fetch('/api/procurement/supplier-quotations').then((r) => r.json()),
-          fetch('/api/procurement/purchase-orders').then((r) => r.json()),
-          fetch('/api/procurement/goods-receipts').then((r) => r.json()),
-          fetch('/api/logistics/delivery-notes').then((r) => r.json()),
-          fetch('/api/accounting/purchase-invoices').then((r) => r.json()),
-          fetch('/api/procurement/three-way-match').then((r) => r.json()),
-          fetch('/api/procurement/approvals').then((r) => r.json()),
-          fetch('/api/accounting/payments').then((r) => r.json()),
-          fetch('/api/procurement/analytics').then((r) => r.json()),
-          fetch('/api/suppliers').then((r) => r.json()),
-        ]);
+        const res = await fetch('/api/procurement/bundle');
+        const bundle = await res.json();
+        if (!res.ok) throw new Error(bundle?.error || 'Failed to load procurement bundle');
+
+        const prRes = bundle.purchaseRequests || {};
+        const hierarchyRes = bundle.approvalHierarchy;
+        const rfqRes = bundle.rfqs || {};
+        const quotesRes = bundle.supplierQuotations || {};
+        const poRes = bundle.purchaseOrders || {};
+        const grnRes = bundle.goodsReceipts || {};
+        const dnRes = bundle.deliveryNotes || {};
+        const pinvRes = bundle.purchaseInvoices || {};
+        const matchRes = bundle.threeWayMatch;
+        const approvalsRes = bundle.approvals || {};
+        const paymentsRes = bundle.payments || {};
+        const analyticsRes = bundle.analytics;
+        const suppRes = bundle.suppliers || {};
 
         if (prRes.data) setPurchaseRequests(prRes.data);
         if (Array.isArray(hierarchyRes)) setApprovalHierarchy(hierarchyRes);
@@ -204,7 +192,7 @@ export const ProcurementModule: React.FC<ProcurementModuleProps> = ({
         if (Array.isArray(matchRes)) setThreeWayMatches(matchRes);
         if (approvalsRes.data) setPurchaseApprovals(approvalsRes.data);
         if (paymentsRes.data) setPayments(paymentsRes.data);
-        if (analyticsRes.kpis) setAnalyticsData(analyticsRes);
+        if (analyticsRes?.kpis) setAnalyticsData(analyticsRes);
         if (suppRes.data) setSuppliers(suppRes.data);
       } catch (err) {
         console.error('Error fetching procurement data:', err);
